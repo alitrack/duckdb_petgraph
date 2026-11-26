@@ -2,8 +2,11 @@ use petgraph::{
     algo,
     data::Element,
     graph::{DiGraph, NodeIndex, UnGraph},
-    visit::{Dfs, EdgeRef},
+    visit::{Dfs, EdgeRef, Reversed},
     Direction,
+};
+use rustworkx_core::centrality::{
+    betweenness_centrality as rwc_betweenness, closeness_centrality as rwc_closeness,
 };
 use quack_rs::{
     prelude::*,
@@ -11,7 +14,7 @@ use quack_rs::{
     types::{LogicalType, TypeId},
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     error::Error,
     sync::{Arc, LazyLock, RwLock},
 };
@@ -478,34 +481,14 @@ fn build_petgraph_betweenness_centrality() -> Result<TableFunctionBuilder, Exten
         .param(TypeId::Varchar)
         .with_state::<BcState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_undigraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(&e.to_string()))?;
-            let n = g.node_count();
-            let mut cb = vec![0.0f64; n];
-            for s in g.node_indices() {
-                let mut stack = Vec::new();
-                let mut pred: Vec<Vec<NodeIndex>> = vec![Vec::new(); n];
-                let mut sigma = vec![0u64; n];
-                let mut dist = vec![-1i32; n];
-                let mut q = VecDeque::new();
-                sigma[s.index()] = 1;
-                dist[s.index()] = 0;
-                q.push_back(s);
-                while let Some(v) = q.pop_front() {
-                    stack.push(v);
-                    for w in g.neighbors(v) {
-                        if dist[w.index()] < 0 { dist[w.index()] = dist[v.index()] + 1; q.push_back(w); }
-                        if dist[w.index()] == dist[v.index()] + 1 { sigma[w.index()] += sigma[v.index()]; pred[w.index()].push(v); }
-                    }
-                }
-                let mut delta = vec![0.0f64; n];
-                while let Some(w) = stack.pop() {
-                    for &v in &pred[w.index()] {
-                        delta[v.index()] += (sigma[v.index()] as f64 / sigma[w.index()] as f64) * (1.0 + delta[w.index()]);
-                    }
-                    if w != s { cb[w.index()] += delta[w.index()]; }
-                }
-            }
+            // rustworkx-core's unnormalized Brandes betweenness (include_endpoints=false,
+            // normalized=false, parallel_threshold=1024). It counts each undirected edge
+            // contribution at 0.5, i.e. exactly half of the convention this function has
+            // always returned, so the ×2 below keeps the SQL output bit-identical to the
+            // old hand-rolled implementation while gaining rayon parallelism.
+            let cb = rwc_betweenness(&g, false, false, 1024);
             let mut data: Vec<(i32, f64)> = cb.iter().enumerate()
-                .map(|(i, &s)| { let ni = NodeIndex::new(i); (ni_to_id.get(&ni).copied().unwrap_or(i as i32), s) })
+                .map(|(i, &s)| { let ni = NodeIndex::new(i); (ni_to_id.get(&ni).copied().unwrap_or(i as i32), s.unwrap_or(0.0) * 2.0) })
                 .collect();
             data.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             bind.add_result_column("node", TypeId::Integer);
@@ -615,29 +598,15 @@ fn build_petgraph_mst() -> Result<TableFunctionBuilder, ExtensionError> {
 
 fn closeness_centrality(g: &DiGraph<(), f64>) -> Vec<f64> {
     let n = g.node_count();
-    let mut closeness = vec![0.0; n];
-    if n <= 1 { return closeness; }
-    let idx_to_node: Vec<NodeIndex> = g.node_indices().collect();
-    let node_to_idx: HashMap<NodeIndex, usize> = idx_to_node.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    for (start_idx, &start) in idx_to_node.iter().enumerate() {
-        let mut dist: Vec<Option<usize>> = vec![None; n];
-        let mut queue = VecDeque::new();
-        dist[start_idx] = Some(0);
-        queue.push_back(start);
-        while let Some(v) = queue.pop_front() {
-            let dv = dist[node_to_idx[&v]].unwrap();
-            for w in g.neighbors(v) {
-                let wi = node_to_idx[&w];
-                if dist[wi].is_none() { dist[wi] = Some(dv + 1); queue.push_back(w); }
-            }
-        }
-        let sum: usize = dist.iter().filter_map(|&d| d).sum();
-        let reachable = dist.iter().filter(|&&d| d.is_some()).count();
-        if reachable > 1 && sum > 0 {
-            closeness[start_idx] = (reachable - 1) as f64 / ((n - 1) as f64 * sum as f64);
-        }
-    }
-    closeness
+    if n <= 1 { return vec![0.0; n]; }
+    // rustworkx-core's closeness on Reversed(g) with wf_improved=false yields
+    // (reachable-1) / sum(dist) per source — the Reversed wrapper makes its internal
+    // BFS walk the original graph's OUT-edges, matching the convention this function
+    // has always used. Dividing by (n-1) then reproduces the old
+    // (reachable-1) / ((n-1) * sum(dist)) exactly while adding rayon parallelism
+    // (kicks in above parallel_threshold; RAYON_NUM_THREADS can cap threads).
+    let rwc = rwc_closeness(&Reversed(g), false, 1024);
+    rwc.iter().map(|o| o.unwrap_or(0.0) / (n - 1) as f64).collect()
 }
 
 struct ClState { data: Vec<(i32, f64)>, offset: usize }
