@@ -59,6 +59,8 @@ impl StoredGraph {
 
 #[path = "cache.rs"]
 mod cache;
+#[path = "staging.rs"]
+mod staging;
 static GRAPH_REGISTRY: LazyLock<RwLock<cache::Registry>> = LazyLock::new(Default::default);
 
 // ═══════════════════════════════════════════════
@@ -244,8 +246,12 @@ fn cache_graph(name: &str, edges: &[(i32,i32,f64)], directed: bool) -> Result<(u
 
 fn cache_with_ids(name: &str, edges: &[(i32,i32,f64)], directed: bool,
                   dictionary: Option<Arc<typed_ids::Dictionary>>) -> Result<(usize,usize), ExtensionError> {
+    publish_graph(name, build_digraph(edges), directed, dictionary)
+}
+
+fn publish_graph(name: &str, (g, id_to_ni, ni_to_id): DiGraphParts, directed: bool,
+                 dictionary: Option<Arc<typed_ids::Dictionary>>) -> Result<(usize,usize), ExtensionError> {
     let (nc, ec, cached) = if directed {
-        let (g, id_to_ni, ni_to_id) = build_digraph(edges);
         let nc = g.node_count();
         let ec = g.edge_count();
         (
@@ -260,7 +266,7 @@ fn cache_with_ids(name: &str, edges: &[(i32,i32,f64)], directed: bool,
             },
         )
     } else {
-        let (g, id_to_ni, ni_to_id) = build_undigraph(edges);
+        let g = g.into_edge_type::<petgraph::Undirected>();
         let nc = g.node_count();
         let ec = g.edge_count();
         (
@@ -1084,6 +1090,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(cache::stats());
     reg!(cache::usage());
     cache::register(reg)?;
+    staging::register(reg)?;
+    reg!(staging::pending());
     reg!(build_petgraph_drop_graph());
     reg!(build_petgraph_shortest_path());
     reg!(build_petgraph_connected_components());

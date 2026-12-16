@@ -152,6 +152,51 @@ Use matching typed readers. Integer-only readers cannot decode these names.
 SCC uses iterative Kosaraju traversal to support deep graphs. Component numbers
 can differ from earlier releases even for the same partition.
 
+### Building from rows without a full edge list
+
+For INTEGER node IDs, let DuckDB pass input chunks directly to an unpublished
+builder. This avoids collecting `list(...)` and a separate Rust edge buffer.
+The graph itself and both ID maps still reside in memory. The existing
+`petgraph_cache` INTEGER list path also skips the Rust edge buffer.
+
+```sql
+CREATE TEMP TABLE route_input AS
+SELECT * FROM (VALUES (1,2,3.0),(2,3,4.0)) e(src,dst,weight);
+SET VARIABLE route_build = (
+    SELECT petgraph_begin_graph('routes10', 1, count(*)) FROM route_input
+);
+SELECT sum(petgraph_append_edge(getvariable('route_build'),src,dst,weight))
+FROM route_input;
+SELECT petgraph_finish_graph(getvariable('route_build'));
+SELECT * FROM petgraph_dijkstra('@routes10',1) ORDER BY node;
+```
+
+Use one handle per build. Pass a known count to skip the counting scan or use a
+stable input snapshot. The expected count must be between 1 and 2147483647.
+Use `0` for an undirected graph. Consume all append results with `sum`, verify
+the number added and wait for all writers before finishing. You may append several
+disjoint batches. Each append adds an edge, including duplicates. Counting cannot
+detect a missing edge replaced by a duplicate. Parallel input can change edge order.
+
+On any upstream SQL error, cancellation or uncertain outcome, abort and restart
+from a fresh handle. Retrying an append can duplicate edges. Inspect unfinished
+builds after a client disconnect and abort only handles you own.
+
+```sql
+SELECT * FROM petgraph_pending_graphs();
+SELECT petgraph_abort_graph(getvariable('route_build'));
+```
+
+`finish_graph` consumes the handle even on failure. It checks the count and
+failure flag, then applies the shared cache budget before swapping in the graph.
+Until publication, readers see the previous graph if present. Aborting an absent
+handle returns zero. Input validation errors during append mark the affected
+build failed. Upstream errors may never reach the extension. Changes apply per
+handle and row outside SQL transactions. Earlier side effects in a failed query
+remain. The staging lock serializes append chunks. Handles are process-wide and
+have no automatic expiry or ownership enforcement. Pending graphs are outside the
+published cache budget. Limit concurrent builds in the host and use trusted clients.
+
 ### Managing a process-wide cache budget
 
 Run this example in a fresh process. It sets a 256 MiB estimated storage budget.

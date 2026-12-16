@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-72	72
+77	77
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -895,3 +895,75 @@ query I
 SELECT petgraph_drop_prefix('quota_')
 ----
 0
+
+statement ok
+SET VARIABLE build10 = (SELECT petgraph_begin_graph('staged',1,2))
+
+query I
+SELECT petgraph_append_edge(getvariable('build10'), 1, 2, 3)
+----
+1
+
+query I
+SELECT count(*) FROM petgraph_cache_stats() WHERE name='staged'
+----
+0
+
+query I
+SELECT petgraph_append_edge(getvariable('build10'), 2, 3, 4)
+----
+1
+
+query I
+SELECT petgraph_finish_graph(getvariable('build10'))
+----
+2
+
+query I
+SELECT distance FROM petgraph_dijkstra('@staged',1) WHERE node=3
+----
+7
+
+statement error
+SELECT petgraph_finish_graph(getvariable('build10'))
+----
+unknown build
+
+statement ok
+SET VARIABLE build10 = (SELECT petgraph_begin_graph('staged',1,2))
+
+statement error
+SELECT petgraph_finish_graph(getvariable('build10'))
+----
+edge count mismatch
+
+query I
+SELECT distance FROM petgraph_dijkstra('@staged',1) WHERE node=3
+----
+7
+
+statement ok
+SET VARIABLE build10 = (SELECT petgraph_begin_graph('staged',0,1))
+
+statement error
+SELECT petgraph_append_edge(getvariable('build10'), 3, 4, NULL)
+----
+NULL edge
+
+query III
+SELECT expected_edges,added_edges,failed FROM petgraph_pending_graphs() WHERE name='staged'
+----
+1	0	1
+
+query I
+SELECT petgraph_abort_graph(getvariable('build10'))
+----
+1
+
+query I
+SELECT petgraph_abort_graph(getvariable('build10'))
+----
+0
+
+statement ok
+SELECT * FROM petgraph_drop_graph('staged')

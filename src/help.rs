@@ -228,6 +228,35 @@ fn entries() -> Vec<Row> {
         "Drop names with a nonempty literal prefix.",
         "SELECT petgraph_drop_prefix('__demo_cleanup_') AS dropped;".into(),
     );
+    let start = "SET VARIABLE pg_build_demo = (SELECT petgraph_begin_graph('__stage_demo',1,1));";
+    let append = "SELECT petgraph_append_edge(getvariable('pg_build_demo'),1,2,3) AS added;";
+    let abort = "SELECT petgraph_abort_graph(getvariable('pg_build_demo')) AS discarded;";
+    add(
+        "begin_graph",
+        "scalar",
+        "name, directed, expected_edges",
+        "handle",
+        "Start an unpublished INTEGER graph. Finish or abort the returned handle.",
+        format!("{start} {abort} SELECT getvariable('pg_build_demo') AS handle;"),
+    );
+    add("append_edge","scalar","handle, src, dst, weight","added","Add one INTEGER edge per input row. Consume all results with sum().",format!("{start} SET VARIABLE pg_added = (SELECT petgraph_append_edge(getvariable('pg_build_demo'),1,2,3)); {abort} SELECT getvariable('pg_added') AS added;"));
+    add("finish_graph","scalar","handle","edge_count","Consume handle and publish only if complete and within budget.",format!("{start} {append} SELECT petgraph_finish_graph(getvariable('pg_build_demo')) AS edge_count;"));
+    add(
+        "abort_graph",
+        "scalar",
+        "handle",
+        "discarded",
+        "Discard an unfinished graph. Missing handles return zero.",
+        format!("{start} {abort}"),
+    );
+    add(
+        "pending_graphs",
+        "table",
+        "",
+        "handle, name, expected_edges, added_edges, failed",
+        "Inspect unpublished process-wide graph builds.",
+        "SELECT * FROM petgraph_pending_graphs();".into(),
+    );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }

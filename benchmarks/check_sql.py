@@ -340,3 +340,103 @@ assert usage()[0] == baseline[0] - 5001
 print(
     "cache budget, replacement rollback, long names, 8 competing writers and 5001 drops passed"
 )
+
+
+def scalar10(sql, *args):
+    row = con.execute(sql, list(args)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def reject10(sql, expected, *args):
+    try:
+        scalar10(sql, *args)
+    except duckdb.Error as err:
+        assert expected in str(err), err
+    else:
+        raise AssertionError(sql)
+
+
+assert scalar10("select count(*) from petgraph_pending_graphs()") == 0
+assert scalar10("select petgraph_cache([{src:1,dst:2,weight:5}],'atomic',1)") == 1
+before = usage()
+assert scalar10("select petgraph_set_cache_limit(?)", before[1]) == 0
+handle = scalar10("select petgraph_begin_graph('atomic',1,10000)")
+assert (
+    scalar10(
+        "select sum(petgraph_append_edge(?,i::int,(i+1)::int,1)) from range(10000) t(i)",
+        handle,
+    )
+    == 10000
+)
+reject10("select petgraph_finish_graph(?)", "cache limit exceeded", handle)
+assert scalar10("select petgraph_set_cache_limit(0)") == before[1]
+assert usage() == before
+for val, reason in [("1", "exceeds expected"), ("'NaN'::DOUBLE", "finite")]:
+    handle = scalar10("select petgraph_begin_graph('atomic',1,1)")
+    if val == "1":
+        assert scalar10("select petgraph_append_edge(?,1,2,1)", handle) == 1
+    reject10(f"select petgraph_append_edge(?,1,2,{val})", reason, handle)
+    reject10("select petgraph_finish_graph(?)", "failed build", handle)
+    assert scalar10("select weight from petgraph_edges('@atomic')") == 5
+
+handle = scalar10("select petgraph_begin_graph('atomic',1,40000)")
+barrier10 = Barrier(4)
+
+
+def add_chunk(index):
+    db = con.cursor()
+    try:
+        barrier10.wait(timeout=15)
+        return db.execute(
+            "select sum(petgraph_append_edge(?,i::int,(i+1)::int,1)) from range(?,?) t(i)",
+            [handle, index * 10000, (index + 1) * 10000],
+        ).fetchone()
+    finally:
+        db.close()
+
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    assert list(pool.map(add_chunk, range(4))) == [(10000,)] * 4
+assert scalar10("select weight from petgraph_edges('@atomic')") == 5
+assert scalar10("select petgraph_finish_graph(?)", handle) == 40000
+assert (
+    scalar10("select count(*) from petgraph_dijkstra('@atomic',0) where node=distance")
+    == 40001
+)
+assert scalar10("select petgraph_drop_prefix('atomic')") == 1
+
+# Preserve loops and parallel edges, including the old inline build path.
+handle = scalar10("select petgraph_begin_graph('multi_stage',0,4)")
+assert (
+    scalar10(
+        "select sum(petgraph_append_edge(?,a,b,w)) from (values (1,1,4),(1,2,5),(1,2,7),(2,1,8)) e(a,b,w)",
+        handle,
+    )
+    == 4
+)
+assert scalar10("select petgraph_finish_graph(?)", handle) == 4
+con.execute(
+    "from petgraph_build_graph('multi_old','[(1,1,4),(1,2,5),(1,2,7),(2,1,8)]',0)"
+).fetchall()
+for key in ["multi_old", "multi_stage"]:
+    assert sorted(con.execute(f"from petgraph_edges('@{key}')").fetchall()) == [
+        (1, 1, 4),
+        (1, 2, 5),
+        (1, 2, 7),
+        (2, 1, 8),
+    ]
+assert scalar10("select petgraph_drop_prefix('multi_')") == 2
+handles = con.execute(
+    "select petgraph_begin_graph('pending-长名称-'||i,1,1) from range(4097) t(i)"
+).fetchall()
+pending = con.execute("select handle from petgraph_pending_graphs()").fetchall()
+assert sorted(handles) == sorted(pending) and len(set(pending)) == 4097
+assert (
+    scalar10("select sum(petgraph_abort_graph(handle)) from petgraph_pending_graphs()")
+    == 4097
+)
+assert scalar10("select count(*) from petgraph_pending_graphs()") == 0
+print(
+    "staged admission, retry failure, 4 writers, undirected multigraph and 4097 pending handles passed"
+)

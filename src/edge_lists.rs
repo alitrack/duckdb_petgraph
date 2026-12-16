@@ -310,37 +310,46 @@ unsafe fn evaluate(
         if args.iter().any(|a| !a.is_valid(row)) {
             return Err("NULL graph parameter".into());
         }
-        let mut edges = Vec::new();
-        // LIST on an empty aggregate is NULL.
-        if valid.is_valid(row) {
+        let range = if valid.is_valid(row) {
             let entry = &*entries.add(row);
             let end = entry
                 .offset
                 .checked_add(entry.length)
                 .filter(|&v| v <= len as u64)
                 .ok_or("invalid edge list")?;
-            edges.reserve(entry.length as usize);
-            for i in entry.offset as usize..end as usize {
-                if !rows.is_valid(i) || !src.is_valid(i) || !dst.is_valid(i) || !weight.is_valid(i)
-                {
-                    return Err("NULL edge field".into());
-                }
-                edges.push((src.read_i32(i), dst.read_i32(i), weight.read_f64(i)));
+            entry.offset as usize..end as usize
+        } else {
+            0..0
+        };
+        let edge = |i| -> Result<(i32, i32, f64), String> {
+            if !rows.is_valid(i) || !src.is_valid(i) || !dst.is_valid(i) || !weight.is_valid(i) {
+                return Err("NULL edge field".into());
             }
-        }
+            Ok((src.read_i32(i), dst.read_i32(i), weight.read_f64(i)))
+        };
         if matches!(kind, Algorithm::Cache) {
             let name = args[0].read_str(row);
             let directed = args[1].read_i32(row);
             if name.trim().is_empty() || name.contains('\0') || !matches!(directed, 0 | 1) {
                 return Err("expected nonempty graph name and directed = 0 or 1".into());
             }
-            if edges.is_empty() || edges.iter().any(|e| !e.2.is_finite()) {
+            if range.is_empty() {
                 return Err("expected nonempty edge list with finite weights".into());
             }
-            let size = i32::try_from(edges.len()).map_err(|_| "too many edges")?;
-            super::cache_graph(name, &edges, directed == 1).map_err(|e| e.to_string())?;
+            let size = i32::try_from(range.len()).map_err(|_| "too many edges")?;
+            let mut builder = super::staging::Builder::default();
+            builder.reserve(range.len());
+            for i in range {
+                let (a, b, w) = edge(i)?;
+                builder.push(a, b, w)?;
+            }
+            builder.publish(name, directed == 1)?;
             *duckdb_vector_get_data(output).cast::<i32>().add(row) = size;
             continue;
+        }
+        let mut edges = Vec::with_capacity(range.len());
+        for i in range {
+            edges.push(edge(i)?);
         }
         if edges.is_empty() {
             let entries = duckdb_vector_get_data(output).cast::<duckdb_list_entry>();

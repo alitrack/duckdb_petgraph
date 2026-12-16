@@ -114,3 +114,31 @@ process's sum. The cache estimate excludes transient allocations. Peak RSS inclu
 Python, DuckDB, query validation and temporary buffers. Removing the graph resets
 registry usage to zero in each run. RSS may remain elevated. These numbers describe
 this synthetic graph and binary only.
+
+## Row input and peak memory
+
+```sh
+taskset -c 6 python benchmarks/memory_runs.py /path/to/old/petgraph_ext.duckdb_extension /path/to/new/petgraph_ext.duckdb_extension
+```
+
+[Raw measurements](memory_samples.json) compare the preceding `bbc77aa` binary
+with the staged builder on Linux amd64 and DuckDB 2.0.1. Each arm ran in eight
+fresh single-thread processes. The starting arm rotated every round. The graph
+is the same million-edge ring with shortcuts described above. The row arm knows
+the expected count, so timing includes begin, append, and finish without a separate
+count scan. Each graph run verifies every shortest distance and node coverage once.
+
+| Arm | Build ms | Peak through build MiB | Peak through one checked query MiB |
+|---|---:|---:|---:|
+| SQL list length only | 16.25 | 102.80 | n/a |
+| Previous INTEGER list cache | 69.48 | 171.34 | 189.19 |
+| Direct list to graph | 67.19 | 156.14 | 189.21 |
+| Row input | 60.80 | 121.34 | 154.59 |
+
+All figures are medians. Linux `ru_maxrss` includes Python, DuckDB, the extension
+and all earlier phases. Stage peaks cannot be added or used to assign exact bytes
+to individual allocations. The list-length control creates no graph. Removing the
+Rust edge buffer reduced build peak, while the peak through one checked query
+remained essentially unchanged for list input. Row input reduced the two peaks
+by 29.18% and 18.29% relative to the previous list path. The sample does not
+cover typed IDs, multiple writers or a separate SQL count pass.
