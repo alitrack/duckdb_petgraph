@@ -4,7 +4,22 @@ use ac_library::MinCostFlowGraph;
 use itertools::Itertools;
 use libduckdb_sys::duckdb_vector;
 
-pub(in super::super) fn columns(id: TypeId, planning: bool) -> Vec<(&'static str, TypeId)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Mode {
+    Fixed,
+    Select,
+    Robust,
+}
+impl Mode {
+    pub(in super::super) fn width(self) -> usize {
+        match self {
+            Self::Fixed => 6,
+            Self::Select => 8,
+            Self::Robust => 11,
+        }
+    }
+}
+pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, TypeId)> {
     use TypeId::{BigInt, Double};
     let mut cols = vec![
         ("demand", id),
@@ -14,10 +29,17 @@ pub(in super::super) fn columns(id: TypeId, planning: bool) -> Vec<(&'static str
         ("unit_cost", Double),
         ("total_cost", Double),
     ];
-    if planning {
+    if mode != Mode::Fixed {
         cols.extend([
             ("is_new", TypeId::Integer),
             ("combinations_checked", BigInt),
+        ]);
+    }
+    if mode == Mode::Robust {
+        cols.extend([
+            ("worst_site", id),
+            ("worst_served", BigInt),
+            ("worst_unmet", BigInt),
         ]);
     }
     cols
@@ -27,6 +49,7 @@ pub(in super::super) struct Allocation {
     demand: Option<i32>,
     new_site: bool,
     checked: i64,
+    worst: (i32, i64, i64),
     site: Option<i32>,
     assigned: i64,
     unmet: i64,
@@ -39,7 +62,12 @@ impl Allocation {
         i: usize,
         id: impl Fn(duckdb_vector, usize, i32),
     ) {
-        if v.len() == 8 {
+        if v.len() == 11 {
+            id(v[8], i, self.worst.0);
+            *duckdb_vector_get_data(v[9]).cast::<i64>().add(i) = self.worst.1;
+            *duckdb_vector_get_data(v[10]).cast::<i64>().add(i) = self.worst.2;
+        }
+        if v.len() >= 8 {
             *duckdb_vector_get_data(v[6]).cast::<i32>().add(i) = i32::from(self.new_site);
             *duckdb_vector_get_data(v[7]).cast::<i64>().add(i) = self.checked;
             duckdb_vector_ensure_validity_writable(v[0]);
@@ -120,7 +148,7 @@ impl CachedGraph {
         sites: Quantities,
         demands: Quantities,
         radius: Option<f64>,
-        plan: Option<(Quantities, i32)>,
+        plan: Option<(Quantities, i32, Mode)>,
     ) -> Result<Vec<Allocation>, ExtensionError> {
         dispatch!(self, solve, sites, demands, radius, plan)
     }
@@ -131,7 +159,7 @@ fn solve<T: petgraph::EdgeType>(
     sites: Quantities,
     demands: Quantities,
     radius: Option<f64>,
-    plan: Option<(Quantities, i32)>,
+    plan: Option<(Quantities, i32, Mode)>,
 ) -> Result<Vec<Allocation>, ExtensionError> {
     if radius.is_some_and(|x| !x.is_finite() || x < 0.) {
         return Err(ExtensionError::new("expected finite nonnegative radius"));
@@ -139,7 +167,16 @@ fn solve<T: petgraph::EdgeType>(
     let mut sites = validated(sites, &rev)?;
     let mut demands = validated(demands, &rev)?;
     demands.retain(|&(_, q)| q > 0);
-    let (candidates, p) = if let Some((input, p)) = plan {
+    let robust = matches!(&plan, Some((_, _, Mode::Robust)));
+    let total = if robust {
+        demands
+            .iter()
+            .try_fold(0i64, |sum, (_, q)| sum.checked_add(*q))
+            .ok_or_else(|| ExtensionError::new("total demand exceeds BIGINT"))?
+    } else {
+        0
+    };
+    let (candidates, p) = if let Some((input, p, _)) = plan {
         let candidates = validated(input, &rev)?;
         if p <= 0 || p as usize > candidates.len() {
             return Err(ExtensionError::new(
@@ -194,7 +231,9 @@ fn solve<T: petgraph::EdgeType>(
                 ));
             }
         }
-        if count * (fixed + p) as u128 * demands.len() as u128 > 10_000_000 {
+        let k = (fixed + p) as u128;
+        let factor = if robust { k * k } else { k };
+        if count * factor * demands.len() as u128 > 10_000_000 {
             return Err(ExtensionError::new(
                 "capacitated search exceeds 10000000 pair evaluations",
             ));
@@ -204,6 +243,7 @@ fn solve<T: petgraph::EdgeType>(
     // One common binary exponent makes integer objectives comparable across plans.
     let mut best = None;
     let mut winner = Vec::new();
+    let mut critical = (0, 0);
     let mut result = Vec::new();
     let mut checked = 0;
     for combo in (fixed..sites.len()).combinations(p) {
@@ -216,10 +256,16 @@ fn solve<T: petgraph::EdgeType>(
             .flat_map(|(local, &i)| arcs[i].iter().map(move |&(j, d)| (local, j, d)))
             .collect();
         let (flow, cost, rows) = transport(&rev, &active, &demands, edges, exp)?;
-        let score = (flow, Min(cost));
+        let outage = if robust {
+            worst_outage(&selected, &sites, &demands, &arcs, &rev)
+        } else {
+            (0, 0)
+        };
+        let score = (outage.0, flow, Min(cost));
         if best.is_none_or(|old| score > old) {
             best = Some(score);
             result = rows;
+            critical = outage;
             winner = combo;
         }
     }
@@ -244,7 +290,43 @@ fn solve<T: petgraph::EdgeType>(
             }
         }
     }
+    if robust {
+        for row in &mut result {
+            row.worst = (critical.1, critical.0, total - critical.0);
+        }
+    }
     Ok(result)
+}
+// Costs are irrelevant during outages. Reuse forward reachability, retaining
+// the disabled site as a transit vertex in the underlying road graph.
+fn worst_outage(
+    selected: &[usize],
+    sites: &[(NodeIndex, i64)],
+    demands: &[(NodeIndex, i64)],
+    arcs: &Routes,
+    rev: &Reverse,
+) -> (i64, i32) {
+    let source = selected.len() + demands.len();
+    let sink = source + 1;
+    let mut worst = (i64::MAX, i32::MAX);
+    for &failed in selected {
+        let mut net = ac_library::MfGraph::<i64>::new(sink + 1);
+        for (local, &s) in selected.iter().enumerate() {
+            if s == failed {
+                continue;
+            }
+            let capacity = sites[s].1;
+            net.add_edge(source, local, capacity);
+            for &(j, _) in &arcs[s] {
+                net.add_edge(local, selected.len() + j, capacity.min(demands[j].1));
+            }
+        }
+        for (j, &(_, units)) in demands.iter().enumerate() {
+            net.add_edge(selected.len() + j, sink, units);
+        }
+        worst = worst.min((net.flow(source, sink), rev[&sites[failed].0]));
+    }
+    worst
 }
 type Routes = Vec<Vec<(usize, f64)>>;
 fn routes<T: petgraph::EdgeType>(
@@ -358,9 +440,16 @@ fn read_pairs(bind: &BindInfo, col: u64, ids: &Forward) -> Result<Quantities, Ex
 pub(in super::super) mod outage;
 pub(in super::super) fn table(
     bounded: bool,
-    planning: bool,
+    mode: Mode,
 ) -> Result<TableFunctionBuilder, ExtensionError> {
-    let name = if planning {
+    let planning = mode != Mode::Fixed;
+    let name = if mode == Mode::Robust {
+        if bounded {
+            "petgraph_robust_p_median_within_exact"
+        } else {
+            "petgraph_robust_p_median_exact"
+        }
+    } else if planning {
         if bounded {
             "petgraph_capacitated_p_median_within_exact"
         } else {
@@ -387,7 +476,7 @@ pub(in super::super) fn table(
         f = f.param(TypeId::Double)
     }
     f.with_state::<std::vec::IntoIter<Allocation>, _>(move |bind| {
-        for (name, t) in columns(TypeId::Integer, planning) {
+        for (name, t) in columns(TypeId::Integer, mode) {
             bind.add_result_column(name, t);
         }
         let g = input(bind)?;
@@ -399,7 +488,7 @@ pub(in super::super) fn table(
             None
         };
         let plan = if planning {
-            Some((pairs(3)?, distance::arg(bind, 5)?.as_i32()))
+            Some((pairs(3)?, distance::arg(bind, 5)?.as_i32(), mode))
         } else {
             None
         };
@@ -415,7 +504,7 @@ pub(in super::super) fn table(
         unsafe {
             let raw = chunk.as_raw();
             let n = rows.len().min(duckdb_vector_size() as usize);
-            let cols: Vec<_> = (0..if planning { 8 } else { 6 })
+            let cols: Vec<_> = (0..mode.width() as u64)
                 .map(|j| duckdb_data_chunk_get_vector(raw, j))
                 .collect();
             for (i, row) in rows.take(n).enumerate() {

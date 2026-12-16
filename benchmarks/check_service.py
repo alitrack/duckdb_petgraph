@@ -219,3 +219,28 @@ rows = c.execute(
 ).fetchall()
 assert rows == [(i, int(i == 0), int(i == 0)) for i in range(5001)]
 print("5001 integer outages passed")
+
+# Radius 3 isolates each station's local pair. The four units at a full
+# site are the largest loss. Three four-unit additions maximize the remainder.
+rows = c.execute(
+    "from petgraph_robust_p_median_within_exact('@r',[0],[3],?,?,3,?,?,3)",
+    [seeds[1:], cap, targets, [2] * 16],
+).fetchall()
+chosen = sorted({row[1] for row in rows if row[6]})
+assert chosen == [seeds[i] for i in (2, 4, 6)]
+assert {r[7:] for r in rows} == {(35, seeds[2], 11, 21)}
+assert (
+    sum(r[2] for r in rows),
+    sum(r[3] for r in rows),
+    sum(r[5] or 0 for r in rows),
+) == (15, 17, 37)
+print("million-edge robust", chosen, rows[0][7:])
+# Normal enumeration fits the pair budget, N-1 enumeration exceeds it.
+try:
+    c.execute(
+        "from petgraph_robust_p_median_exact('@r',[],[],range(10)::int[],repeat([1],10),5,range(1600)::int[],repeat([1],1600))"
+    ).fetchall()
+except duckdb.Error as exc:
+    assert "10000000 pair evaluations" in str(exc), exc
+else:
+    raise AssertionError("robust search limit ignored")

@@ -434,3 +434,18 @@ independent outage on DuckDB 1.5.6 and 2.0.1.
 
 The previous site reaches the two demand points at distances 18752 and 18753.
 These checks establish correctness at the inclusive limit. They do not measure speed.
+
+## N-1 robust selection
+
+`check_assignment.py` enumerates candidate subsets, independently solves the
+normal minimum-cost maximum flow and removes each active provider in turn
+for NetworkX maximum flow. On DuckDB 2.0.1 the 1,800 cases involved 14,100
+outage solves. In 97 cases the selected subset changed from the ordinary
+capacitated optimum and improved worst-case service. Cases reuse graphs
+across three ID types and four radius settings.
+
+`check_service.py` checks all 35 choices on the million-edge ring at radius 3.
+The fixed site serves three units. New sites 125000, 250000 and 375000 each
+serve four. Normal service is 15 at cost 37. Losing any new site leaves 11
+served and 21 unmet. The smallest tied failure ID is 125000. DuckDB 1.5.6 and
+2.0.1 both passed, including a workload over the N-1 evaluation limit.

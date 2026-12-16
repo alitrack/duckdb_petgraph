@@ -72,6 +72,15 @@ fn facility(op: u8) -> Option<median::Mode> {
     })
 }
 
+const ROBUST: u8 = 33;
+const ROBUST_WITHIN: u8 = 34;
+fn assignment_mode(op: u8) -> assignment::Mode {
+    match op {
+        ROBUST | ROBUST_WITHIN => assignment::Mode::Robust,
+        CAP | CAP_WITHIN => assignment::Mode::Select,
+        _ => assignment::Mode::Fixed,
+    }
+}
 const CAP: u8 = 29;
 const OUTAGE: u8 = 31;
 const OUTAGE_WITHIN: u8 = 32;
@@ -118,14 +127,14 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
-    let assignment_fn = |name, bounded, planning| {
+    let assignment_fn = |name, bounded, mode| {
         let mut f = builder(name);
         for _ in 0..2 {
             f = f
                 .param_logical(LogicalType::list(id))
                 .param_logical(LogicalType::list(TypeId::BigInt));
         }
-        if planning {
+        if mode != assignment::Mode::Fixed {
             f = f
                 .param(Integer)
                 .param_logical(LogicalType::list(id))
@@ -135,25 +144,47 @@ pub(super) fn register<const TEXT: bool>(
             f = f.param(Double)
         }
         f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
-            &assignment::columns(id, planning),
+            &assignment::columns(id, mode),
         )))
     };
     unsafe {
         reg.register_scalar(
-            assignment_fn("min_cost_assignment", false, false).function(read::<TEXT, ASSIGN>),
+            assignment_fn("min_cost_assignment", false, assignment::Mode::Fixed)
+                .function(read::<TEXT, ASSIGN>),
         )?;
         reg.register_scalar(
-            assignment_fn("min_cost_assignment_within", true, false)
+            assignment_fn("min_cost_assignment_within", true, assignment::Mode::Fixed)
                 .function(read::<TEXT, ASSIGN_WITHIN>),
         )?;
     }
     unsafe {
         reg.register_scalar(
-            assignment_fn("capacitated_p_median_exact", false, true).function(read::<TEXT, CAP>),
+            assignment_fn(
+                "capacitated_p_median_exact",
+                false,
+                assignment::Mode::Select,
+            )
+            .function(read::<TEXT, CAP>),
         )?;
         reg.register_scalar(
-            assignment_fn("capacitated_p_median_within_exact", true, true)
-                .function(read::<TEXT, CAP_WITHIN>),
+            assignment_fn(
+                "capacitated_p_median_within_exact",
+                true,
+                assignment::Mode::Select,
+            )
+            .function(read::<TEXT, CAP_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("robust_p_median_exact", false, assignment::Mode::Robust)
+                .function(read::<TEXT, ROBUST>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "robust_p_median_within_exact",
+                true,
+                assignment::Mode::Robust,
+            )
+            .function(read::<TEXT, ROBUST_WITHIN>),
         )?;
     }
     for bounded in [false, true] {
@@ -407,6 +438,8 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | ASSIGN_WITHIN
             | CAP
             | CAP_WITHIN
+            | ROBUST
+            | ROBUST_WITHIN
             | OUTAGE
             | OUTAGE_WITHIN
     ) || facility(OP).is_some()
@@ -562,7 +595,14 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
         };
         if matches!(
             OP,
-            ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN | OUTAGE | OUTAGE_WITHIN
+            ASSIGN
+                | ASSIGN_WITHIN
+                | CAP
+                | CAP_WITHIN
+                | ROBUST
+                | ROBUST_WITHIN
+                | OUTAGE
+                | OUTAGE_WITHIN
         ) {
             let amounts = |col| -> Result<Vec<_>, String> {
                 let (child, range) = children(col)?;
@@ -576,9 +616,13 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     })
                     .collect()
             };
-            let planning = matches!(OP, CAP | CAP_WITHIN);
-            let radius = matches!(OP, ASSIGN_WITHIN | CAP_WITHIN | OUTAGE_WITHIN)
-                .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
+            let mode = assignment_mode(OP);
+            let planning = mode != assignment::Mode::Fixed;
+            let radius = matches!(
+                OP,
+                ASSIGN_WITHIN | CAP_WITHIN | OUTAGE_WITHIN | ROBUST_WITHIN
+            )
+            .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
             if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
                 let rows = graph
                     .outages((list(1)?, amounts(2)?), (list(3)?, amounts(4)?), radius)
@@ -592,7 +636,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 continue;
             }
             let plan = if planning {
-                Some(((list(3)?, amounts(4)?), args[5].read_i32(row)))
+                Some(((list(3)?, amounts(4)?), args[5].read_i32(row), mode))
             } else {
                 None
             };
@@ -753,9 +797,12 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
         }
         return Ok(());
     }
-    if matches!(OP, ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN) {
+    if matches!(
+        OP,
+        ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN | ROBUST | ROBUST_WITHIN
+    ) {
         let child = resize(output, total)?;
-        let cols: Vec<_> = (0..if matches!(OP, CAP | CAP_WITHIN) { 8 } else { 6 })
+        let cols: Vec<_> = (0..assignment_mode(OP).width() as u64)
             .map(|j| duckdb_struct_vector_get_child(child, j))
             .collect();
         for (dict, start, rows) in allocations {

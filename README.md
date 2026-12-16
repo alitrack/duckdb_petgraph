@@ -719,6 +719,43 @@ capacity sites and D positive demands, the limits are `S*D <= 1,000,000` and
 `S*S*D <= 10,000,000`, checked before shortest-path searches. See the
 [outage checks](benchmarks/README.md#capacity-constrained-outages).
 
+### N-1 robust capacitated facility selection
+
+`petgraph_robust_p_median_exact` takes the same arguments as the exact
+capacitated p-median. It opens exactly `p` sites. For every candidate subset,
+it closes each positive-capacity existing and selected site in turn and
+reallocates demand. Roads stay open. The first objective maximizes the minimum
+number of units served across these outages. Ties favor more normal service,
+then lower normal shipment cost, then the lexicographically smallest tuple of
+new site IDs. Outage costs do not enter the objective.
+
+```sql
+SELECT DISTINCT site, worst_site, worst_served, worst_unmet, combinations_checked
+FROM petgraph_robust_p_median_exact(
+  '[(1,10,1),(2,10,0),(3,10,2)]',
+  [1], [4], [2,3], [1,3], 1, [10], [4]
+) WHERE is_new = 1;
+```
+
+Site 3 stays idle in normal operation but can serve three units if site 1
+closes. The ordinary model chooses site 2, which can cover only one unit.
+Use `petgraph_robust_p_median_within_exact` with a final inclusive radius
+for both normal and outage scenarios. Both names accept the `_bigint` and
+`_varchar` suffixes for typed named graphs.
+
+The first eight fields describe the normal plan, including idle additions.
+`worst_site` is the smallest original ID among closures with least service.
+`worst_served` and `worst_unmet` are absolute units in that scenario. These
+three fields and `combinations_checked` repeat on every row. Read them once.
+To inspect all closures, pass the existing sites and distinct additions with
+their capacities to `petgraph_capacitated_failure_impact` or its radius variant.
+
+Total demand must fit BIGINT. With F positive existing sites, N candidates,
+D positive demands and K = F + p, limits are `(F+N)*D <= 1,000,000`,
+`C(N,p) <= 10,000` and `C(N,p)*K*K*D <= 10,000,000`. The last expression
+includes normal service and all K single-site closures. See the
+[validation results](benchmarks/README.md#n-1-robust-selection).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

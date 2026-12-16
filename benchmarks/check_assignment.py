@@ -16,6 +16,7 @@ rng = random.Random(1620)
 checks = shortages = splits = 0
 plans = idle = short = 0
 outages = 0
+robust_count = changed = improved = simulations = 0
 for trial in range(150):
     directed = trial % 2
     nodes = list(range(9))
@@ -165,6 +166,7 @@ for trial in range(150):
             if not any(needs):
                 continue
             options = []
+            resilient = []
             for subset in itertools.combinations(sites[fixed:], p):
                 copy = net.copy()
                 active = set(sites[:fixed]).union(subset)
@@ -183,6 +185,16 @@ for trial in range(150):
                         sorted(keys[u] for u in subset),
                     )
                 )
+                failures = []
+                for failed in active:
+                    remaining = copy.copy()
+                    remaining.remove_node(failed)
+                    failures.append(
+                        (nx.maximum_flow_value(remaining, "start", "end"), keys[failed])
+                    )
+                    simulations += 1
+                level, critical = min(failures)
+                resilient.append((-level, *options[-1], critical))
             neg, objective, winner = min(options)
             op = (
                 "petgraph_capacitated_p_median"
@@ -204,40 +216,76 @@ for trial in range(150):
                 if suffix
                 else "from " + call
             )
-            rows = c.execute(sql, args).fetchall()
-            assert sorted({r[1] for r in rows if r[6]}) == winner, (op, rows, winner)
-            used.clear()
-            accounted.clear()
-            cost = 0
-            for demand, site, qty, unmet, unit, amount, new, checked in rows:
-                assert checked == len(options) and new == int(site in winner)
-                if demand is None:
-                    assert new and qty == unmet == 0 and unit is None and amount is None
-                    continue
-                v = keys.index(demand)
-                assert v in targets
-                accounted[v] += qty + unmet
-                if site is None:
-                    assert qty == 0 and unmet > 0 and unit is None and amount is None
-                else:
-                    u = keys.index(site)
-                    assert (new or u in sites[:fixed]) and qty > 0 and unmet == 0
-                    assert (
-                        unit == dist[u][v] / 4
-                        and amount == unit * qty
-                        and (radius is None or unit <= radius)
-                    )
-                    used[u] += qty
-                    cost += amount
-            assert [accounted[v] for v in targets] == needs
-            assert all(used[u] <= capacities[i] for i, u in enumerate(sites))
-            assert (sum(used.values()), cost) == (-neg, objective)
-            assert sorted(r[1] for r in rows if r[0] is None) == [
-                x for x in winner if not used[keys.index(x)]
-            ]
-            plans += 1
-            idle += int(any(r[0] is None for r in rows))
-            short += int(-neg < sum(needs))
+            worst, normal, expense, selection, critical = min(resilient)
+            changed += int(selection != winner)
+            improved += int(worst < next(x[0] for x in resilient if x[3] == winner))
+            for robust in (False, True):
+                if robust:
+                    sql = sql.replace("capacitated_p_median", "robust_p_median")
+                    neg, objective, winner = normal, expense, selection
+                rows = c.execute(sql, args).fetchall()
+                if robust:
+                    assert all(
+                        row[8:] == (critical, -worst, sum(needs) + worst)
+                        for row in rows
+                    ), (sql, rows, resilient)
+                    rows = [row[:8] for row in rows]
+                    robust_count += 1
+                assert sorted({r[1] for r in rows if r[6]}) == winner, (
+                    op,
+                    rows,
+                    winner,
+                )
+                used.clear()
+                accounted.clear()
+                cost = 0
+                for demand, site, qty, unmet, unit, amount, new, checked in rows:
+                    assert checked == len(options) and new == int(site in winner)
+                    if demand is None:
+                        assert (
+                            new
+                            and qty == unmet == 0
+                            and unit is None
+                            and amount is None
+                        )
+                        continue
+                    v = keys.index(demand)
+                    assert v in targets
+                    accounted[v] += qty + unmet
+                    if site is None:
+                        assert (
+                            qty == 0 and unmet > 0 and unit is None and amount is None
+                        )
+                    else:
+                        u = keys.index(site)
+                        assert (new or u in sites[:fixed]) and qty > 0 and unmet == 0
+                        assert (
+                            unit == dist[u][v] / 4
+                            and amount == unit * qty
+                            and (radius is None or unit <= radius)
+                        )
+                        used[u] += qty
+                        cost += amount
+                assert [accounted[v] for v in targets] == needs
+                assert all(used[u] <= capacities[i] for i, u in enumerate(sites))
+                assert (sum(used.values()), cost) == (-neg, objective)
+                assert sorted(r[1] for r in rows if r[0] is None) == [
+                    x for x in winner if not used[keys.index(x)]
+                ]
+                if not robust:
+                    plans += 1
+                    idle += int(any(r[0] is None for r in rows))
+                    short += int(-neg < sum(needs))
+print(
+    "robust plans",
+    robust_count,
+    "outage solves",
+    simulations,
+    "changed",
+    changed,
+    "improved worst service",
+    improved,
+)
 print("capacitated plans", plans, "with idle sites", idle, "with unmet", short)
 print("assignment plans", checks, "with unmet", shortages, "with split service", splits)
 print("individual capacitated outages", outages)
