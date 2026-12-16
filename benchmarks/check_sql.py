@@ -147,3 +147,54 @@ counts = con.execute("""
 """).fetchall()
 assert counts == [(i, i % 7 + 1) for i in range(5001)]
 print("cache reuse, open and closed chains, and variable-size registration passed")
+
+# Verify exact identities in Python. Converting expected IDs to floats loses adjacent BIGINTs.
+for suffix, left, right in [
+    ("bigint", "9007199254740993::BIGINT+i*2", "9007199254740994::BIGINT+i*2"),
+    ("varchar", "'企业客户编号-000'||i", "'企业客户编号-00'||i"),
+]:
+    samples = con.execute(f"""
+        WITH ids AS (SELECT i, {left} a, {right} b FROM range(5001) t(i)),
+        inputs AS (SELECT i,a,b,CASE i%5 WHEN 0 THEN NULL WHEN 1 THEN [] ELSE
+            [{{src:a,dst:b,weight:7}},{{src:a,dst:b,weight:2}},{{src:b,dst:b,weight:1}}] END e FROM ids)
+        SELECT i,a,b,petgraph_encode_{suffix}(e),petgraph_dijkstra_{suffix}_list(e,a),
+            petgraph_pagerank_{suffix}_list(e,0.85,10) FROM inputs ORDER BY i
+    """).fetchall()
+    assert len(samples) == 5001
+    for i, a, b, encoded, dist, rank in samples:
+        if i % 5 < 2:
+            assert encoded == {"nodes": [], "edges": []} and dist == rank == []
+            continue
+        nodes = encoded["nodes"]
+        assert nodes == sorted([a, b])
+        assert [
+            (nodes[e["src"] - 1], nodes[e["dst"] - 1], e["weight"])
+            for e in encoded["edges"]
+        ] == [(a, b, 7), (a, b, 2), (b, b, 1)]
+        assert len(dist) == 2 and {x["node"]: x["distance"] for x in dist} == {
+            a: 0,
+            b: 2,
+        }
+        assert len(rank) == 2 and [x["node"] for x in rank] == [b, a]
+        assert abs(rank[0]["score"] - 0.925) < 1e-12
+    print(suffix, len(samples), "typed rows passed")
+for suffix, ids in [
+    ("bigint", [-(2**63), 2**63 - 1]),
+    ("varchar", ["", "001", "1", "杭州", "A\0B", "é", "é"]),
+]:
+    row = con.execute(
+        f"select petgraph_encode_{suffix}(list_transform(?::{suffix}[],lambda x: {{src:x,dst:x,weight:1}}))",
+        [ids],
+    ).fetchone()
+    assert row is not None
+    graph = row[0]
+    assert graph["nodes"] == sorted(ids)
+    assert [graph["nodes"][e["src"] - 1] for e in graph["edges"]] == ids
+
+examples = con.execute("from petgraph_help() order by function_name").fetchall()
+for name, _, _, columns, _, sql in examples:
+    result = con.execute(sql)
+    actual = [col[0] for col in result.description]
+    result.fetchall()
+    assert actual == columns.split(", "), (name, actual, columns)
+print(len(examples), "help examples and output columns passed")

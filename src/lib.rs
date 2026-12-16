@@ -452,6 +452,8 @@ struct PrState { data: Vec<(i32, f64)>, offset: usize }
 mod pagerank;
 #[path = "edge_lists.rs"]
 mod edge_lists;
+#[path = "typed_ids.rs"]
+mod typed_ids;
 #[path = "grouped.rs"]
 mod grouped;
 #[path = "source.rs"]
@@ -1062,6 +1064,7 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(source::table("petgraph_jaccard", source::Task::Jaccard));
     reg!(source::table("petgraph_adamic_adar", source::Task::Adamic));
     edge_lists::register(reg)?;
+    typed_ids::register(reg)?;
     reg!(build_petgraph_betweenness_centrality());
     reg!(build_petgraph_scc());
     reg!(topology::table("petgraph_label_propagation", topology::Method::Propagation));

@@ -31,7 +31,7 @@ FROM (VALUES (10,20,2), (20,30,3), (10,30,10)) edges(src,dst,w);
 
 The scalar function accepts a list of structs (`src INTEGER, dst INTEGER, weight DOUBLE`)
 and returns a list of structs (`node INTEGER, score DOUBLE`). For unweighted edges use
-`weight: 1`. Cast larger node types to INTEGER after checking their range. DuckDB
+`weight: 1`. Use the typed entry points below for larger IDs. DuckDB
 converts numeric weights to DOUBLE. Each group materializes one directed graph in
 memory. Add `GROUP BY` to rank independent graphs. An empty or NULL list returns `[]`.
 
@@ -83,6 +83,50 @@ SELECT * FROM petgraph_build_graph(
     1
 );
 ```
+
+### BIGINT and VARCHAR node IDs
+
+Use the same type for both endpoints and the source parameter. Keep numeric keys
+as signed BIGINT throughout ingestion. Converting through DOUBLE can merge adjacent
+IDs above 2^53. VARCHAR uses exact bytes and retains leading zeros.
+
+| Input | Direct weighted PageRank | Direct Dijkstra | Dictionary for other queries |
+|---|---|---|---|
+| BIGINT | `petgraph_pagerank_bigint_list` | `petgraph_dijkstra_bigint_list` | `petgraph_encode_bigint` |
+| VARCHAR | `petgraph_pagerank_varchar_list` | `petgraph_dijkstra_varchar_list` | `petgraph_encode_varchar` |
+
+The direct calls take `(edges, alpha, iterations)` or `(edges, source)` and return
+the original node type with a DOUBLE score or distance. Each group is independent.
+
+```sql
+SELECT * FROM (
+SELECT tenant, unnest(petgraph_dijkstra_varchar_list(
+    list({src:a, dst:b, weight:w}), start_id
+), recursive := true)
+FROM (VALUES ('A','001','001','1',2), ('A','001','1','杭州',3),
+             ('B','001','001','杭州',9)) e(tenant,start_id,a,b,w)
+GROUP BY tenant, start_id
+) ranked ORDER BY tenant, distance;
+```
+
+For the other algorithms, encode each graph once. The returned `nodes` list is
+sorted and distinct. `edges` preserves input order, parallel edges and weights,
+with one-based INTEGER endpoints. Decode node IDs with `nodes[node]`. Component
+numbers and distances are not node IDs. A path string holds encoded integers.
+
+```sql
+SET VARIABLE routes = (SELECT petgraph_encode_varchar(list({src:a,dst:b,weight:w})) FROM (VALUES ('001','1',2), ('1','杭州',3)) e(a,b,w));
+SELECT petgraph_cache(getvariable('routes').edges,'routes',1);
+SELECT getvariable('routes').nodes[node] AS original_id, distance FROM petgraph_dijkstra('@routes',list_position(getvariable('routes').nodes,'001')::INTEGER) ORDER BY distance;
+SELECT * FROM petgraph_drop_graph('routes');
+```
+
+Keep the dictionary with the exact graph it encodes. Rebuilding with different
+nodes can change the indices. The SQL variable is connection-local and the named
+graph is process-local. The dictionary is not stored in the registry. Encoding
+materializes and sorts endpoints per group. Distinct node counts must fit a signed
+32-bit index. NULL and empty lists produce empty results. NULL endpoints, weights
+and algorithm parameters are rejected.
 
 ### Grouped graph algorithms
 

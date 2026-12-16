@@ -104,10 +104,41 @@ fn entries() -> Vec<Row> {
         "cache",
         "scalar",
         "edges, name, directed",
-        "INTEGER",
+        "edge_count",
         "Replace a process-local graph and return its edge count.",
-        "SELECT petgraph_cache([{src:1,dst:2,weight:1}], 'demo', 1);".into(),
+        "SELECT petgraph_cache([{src:1,dst:2,weight:1}], 'demo', 1) AS edge_count;".into(),
     );
+    for (suffix, a, b) in [
+        (
+            "bigint",
+            "9007199254740993::BIGINT",
+            "9007199254740994::BIGINT",
+        ),
+        ("varchar", "'001'::VARCHAR", "'杭州'::VARCHAR"),
+    ] {
+        let edges = format!("[{{src:{a},dst:{b},weight:2}}]");
+        add(
+            &format!("encode_{suffix}"),
+            "scalar",
+            "edges",
+            "nodes, edges",
+            "Encode sorted distinct IDs as one-based INTEGER keys for all graph algorithms.",
+            format!(
+                "SELECT g.nodes, g.edges FROM (SELECT petgraph_encode_{suffix}({edges}) AS g);"
+            ),
+        );
+        add(&format!("pagerank_{suffix}_list"),"scalar","edges, alpha, iterations","node, score", "Weighted PageRank with original node IDs.",format!("SELECT unnest(petgraph_pagerank_{suffix}_list({edges},0.85,100), recursive := true);"));
+        add(
+            &format!("dijkstra_{suffix}_list"),
+            "scalar",
+            "edges, source",
+            "node, distance",
+            "Directed single-source distances with original node IDs.",
+            format!(
+                "SELECT unnest(petgraph_dijkstra_{suffix}_list({edges},{a}), recursive := true);"
+            ),
+        );
+    }
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }

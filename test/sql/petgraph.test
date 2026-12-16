@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-48	48
+54	54
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -711,3 +711,63 @@ query I
 SELECT has_side_effects::INTEGER FROM duckdb_functions() WHERE function_name='petgraph_cache'
 ----
 1
+
+query II
+SELECT g.nodes[g.edges[1].src]=9007199254740993::BIGINT,g.nodes[g.edges[1].dst]=9007199254740994::BIGINT FROM (SELECT petgraph_encode_bigint( [{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:2}]) g)
+----
+1	1
+
+query II
+SELECT r[2].node=9007199254740994::BIGINT,r[2].distance=2 FROM (SELECT petgraph_dijkstra_bigint_list( [{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:2}],9007199254740993::BIGINT) r)
+----
+1	1
+
+query II
+SELECT r[1].node=9007199254740994::BIGINT,r[1].score>0.5 FROM (SELECT petgraph_pagerank_bigint_list( [{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:2}],0.85,50) r)
+----
+1	1
+
+query II
+SELECT g.nodes[g.edges[1].src]='001'::VARCHAR,g.nodes[g.edges[1].dst]='客户杭州-长编号'::VARCHAR FROM (SELECT petgraph_encode_varchar( [{src:'001'::VARCHAR,dst:'客户杭州-长编号'::VARCHAR,weight:2}]) g)
+----
+1	1
+
+query II
+SELECT r[2].node='客户杭州-长编号'::VARCHAR,r[2].distance=2 FROM (SELECT petgraph_dijkstra_varchar_list( [{src:'001'::VARCHAR,dst:'客户杭州-长编号'::VARCHAR,weight:2}],'001'::VARCHAR) r)
+----
+1	1
+
+query II
+SELECT r[1].node='客户杭州-长编号'::VARCHAR,r[1].score>0.5 FROM (SELECT petgraph_pagerank_varchar_list( [{src:'001'::VARCHAR,dst:'客户杭州-长编号'::VARCHAR,weight:2}],0.85,50) r)
+----
+1	1
+
+statement error
+SELECT petgraph_dijkstra_varchar_list([{src:'a',dst:'b',weight:1}],'missing')
+----
+node not in graph
+
+statement error
+SELECT petgraph_encode_bigint([{src:1,dst:NULL,weight:2}])
+----
+NULL edge field
+
+statement error
+SELECT petgraph_pagerank_varchar_list([{src:'a',dst:'b',weight:-1}],0.85,20)
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_dijkstra_bigint_list([{src:1,dst:2,weight:-1}],1)
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_dijkstra_varchar_list([{src:'a',dst:'b',weight:1}],NULL)
+----
+NULL graph parameter
+
+query II
+SELECT len(petgraph_encode_bigint(list({src:i,dst:i+1,weight:1})).nodes), len(petgraph_dijkstra_bigint_list(list({src:i,dst:i+1,weight:1}),0)) FROM range(100000) t(i)
+----
+100001	100001
