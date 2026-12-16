@@ -1,5 +1,5 @@
 //! One registry read pins both graph and dictionary until all strings have been copied.
-use super::super::routes::{location, median, service};
+use super::super::routes::{assignment, location, median, service};
 use super::super::{
     community, edge_lists, grouped, pagerank, source, CachedGraph, StoredGraph, GRAPH_REGISTRY,
     PATH_WEIGHT_ERROR,
@@ -72,6 +72,8 @@ fn facility(op: u8) -> Option<median::Mode> {
     })
 }
 
+const ASSIGN: u8 = 27;
+const ASSIGN_WITHIN: u8 = 28;
 const LOCATE: u8 = 15;
 const WEIGHTED: u8 = 16;
 const COVER: u8 = 13;
@@ -112,6 +114,28 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
+    let assignment_fn = |name, bounded| {
+        let mut f = builder(name);
+        for _ in 0..2 {
+            f = f
+                .param_logical(LogicalType::list(id))
+                .param_logical(LogicalType::list(TypeId::BigInt));
+        }
+        if bounded {
+            f = f.param(Double)
+        }
+        f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+            &assignment::columns(id),
+        )))
+    };
+    unsafe {
+        reg.register_scalar(
+            assignment_fn("min_cost_assignment", false).function(read::<TEXT, ASSIGN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("min_cost_assignment_within", true).function(read::<TEXT, ASSIGN_WITHIN>),
+        )?;
+    }
     let median_fn = |name, weighted, mode: median::Mode| {
         let mut f = builder(name)
             .param_logical(LogicalType::list(id))
@@ -325,7 +349,17 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
     }
     if matches!(
         OP,
-        MULTI | OD | WITHIN | TOP | BOUNDED_TOP | COVER | IMPACT | LOCATE | WEIGHTED
+        MULTI
+            | OD
+            | WITHIN
+            | TOP
+            | BOUNDED_TOP
+            | COVER
+            | IMPACT
+            | LOCATE
+            | WEIGHTED
+            | ASSIGN
+            | ASSIGN_WITHIN
     ) || facility(OP).is_some()
     {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
@@ -439,6 +473,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     graphs: &[StoredGraph],
     args: &[VectorReader],
 ) -> Result<(), String> {
+    let mut allocations = Vec::new();
     let mut medians = Vec::new();
     let mut plans = Vec::new();
     let mut reports = Vec::new();
@@ -450,7 +485,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
         let graph = &item.graph;
         let ids = graph.route_ids().map_err(|e| e.to_string())?;
         let index = |key| dict.lookup(key).map(|id| ids[&id]);
-        let list = |col| -> Result<Vec<_>, String> {
+        let children = |col| -> Result<_, String> {
             let vector = duckdb_data_chunk_get_vector(input, col);
             let ent = &*duckdb_vector_get_data(vector)
                 .cast::<duckdb_list_entry>()
@@ -462,7 +497,11 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 .filter(|&x| x <= n)
                 .ok_or("invalid node list")?;
             let child = VectorReader::from_vector(duckdb_list_vector_get_child(vector), n as usize);
-            (ent.offset as usize..end as usize)
+            Ok((child, ent.offset as usize..end as usize))
+        };
+        let list = |col| -> Result<Vec<_>, String> {
+            let (child, range) = children(col)?;
+            range
                 .map(|i| {
                     if !child.is_valid(i) {
                         return Err("NULL node".into());
@@ -471,6 +510,31 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
+        if matches!(OP, ASSIGN | ASSIGN_WITHIN) {
+            let amounts = |col| -> Result<Vec<_>, String> {
+                let (child, range) = children(col)?;
+                range
+                    .map(|i| {
+                        if child.is_valid(i) {
+                            Ok(child.read_i64(i))
+                        } else {
+                            Err("NULL assignment quantity".into())
+                        }
+                    })
+                    .collect()
+            };
+            let radius = (OP == ASSIGN_WITHIN).then(|| args[5].read_f64(row));
+            let rows = graph
+                .assign((list(1)?, amounts(2)?), (list(3)?, amounts(4)?), radius)
+                .map_err(|e| e.to_string())?;
+            let end = total
+                .checked_add(rows.len())
+                .ok_or("assignment output too large")?;
+            entry(output, row, total, end);
+            allocations.push((dict, total, rows));
+            total = end;
+            continue;
+        }
         if matches!(OP, LOCATE | WEIGHTED) || facility(OP).is_some() {
             let mode = facility(OP);
             let col = if mode.is_some_and(|m| !m.coverage()) {
@@ -600,6 +664,16 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             _ => unreachable!(),
         }
         entry(output, row, start, results.len());
+    }
+    if matches!(OP, ASSIGN | ASSIGN_WITHIN) {
+        let child = resize(output, total)?;
+        let cols = std::array::from_fn(|j| duckdb_struct_vector_get_child(child, j as _));
+        for (dict, start, rows) in allocations {
+            for (i, row) in rows.iter().enumerate() {
+                row.write(&cols, start + i, |v, i, id| dict.key(id).write(v, i));
+            }
+        }
+        return Ok(());
     }
     if let Some(mode) = facility(OP) {
         let child = resize(output, total)?;

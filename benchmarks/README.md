@@ -375,3 +375,25 @@ million-edge directed ring. The eight demand weights are 1 through 8 and site
 
 The local median plan above ties the exact minimum with different sites.
 The script also checks both enumeration limits and the matrix limit.
+
+## Capacity-constrained assignment
+
+`python benchmarks/check_assignment.py EXTENSION` checks 150 directed and
+undirected multigraphs (seed 1620), three ID representations and four radius
+settings. NetworkX computes shortest paths in integer quarter units and solves
+an independent `max_flow_min_cost` instance. The test checks each route,
+capacity, demand balance, total flow and total cost. Equal-cost solutions may
+route differently. On DuckDB 2.0.1 all 1,800 cases passed, 1,317 had shortages
+and 774 split at least one demand. These categories overlap.
+
+`check_service.py` also tests eight sites of capacity three and 16 demands of
+two units on the million-edge ring. DuckDB 1.5.6 and 2.0.1 returned the same
+shipments and shortfalls and rejected an oversized assignment.
+
+| Service radius | Served | Unmet | Shipment cost |
+|---|---:|---:|---:|
+| Unlimited | 24 | 8 | 56 |
+| 2 | 16 | 16 | 32 |
+
+The second scenario serves fewer units. The smaller bill alone cannot show
+an efficiency gain. These checks measure correctness only.

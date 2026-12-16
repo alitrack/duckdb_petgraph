@@ -128,3 +128,40 @@ for size, p, reason in [
         assert reason in str(exc), exc
     else:
         raise AssertionError("exact search limit was ignored")
+# Every block has two requests of size two at costs 2 and 3. Capacity is three.
+targets = [s + offset for s in seeds for offset in (1, 10)]
+for bounded in (False, True):
+    op = "petgraph_min_cost_assignment" + ("_within" if bounded else "")
+    params = [seeds, [3] * len(seeds), targets, [2] * len(targets)] + (
+        [2] if bounded else []
+    )
+    query = (
+        f"from {op}('@r',"
+        + ",".join("?" for _ in params)
+        + ") order by demand,site nulls last"
+    )
+    rows = c.execute(query, params).fetchall()
+    expected = []
+    for s in seeds:
+        expected.append((s + 1, s, 2, 0, 2, 4))
+        if not bounded:
+            expected.append((s + 10, s, 1, 0, 3, 3))
+        expected.append((s + 10, None, 0, 2 if bounded else 1, None, None))
+    assert rows == expected, rows
+    print(
+        op,
+        "served",
+        sum(z[2] for z in rows),
+        "unmet",
+        sum(z[3] for z in rows),
+        "cost",
+        sum(z[5] or 0 for z in rows),
+    )
+try:
+    c.execute(
+        "from petgraph_min_cost_assignment('@r',range(1001)::int[],repeat([1],1001),range(1000)::int[],repeat([1],1000))"
+    ).fetchall()
+except duckdb.Error as exc:
+    assert "1000000 active" in str(exc), exc
+else:
+    raise AssertionError("assignment pair limit ignored")

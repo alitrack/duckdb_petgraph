@@ -146,7 +146,9 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
-                "p_center",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
+                "min_cost_assignment",", sites, capacities, demands, quantities",format!(", [{a}], [2], [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost",0,"Maximize served integer units, then minimize cost. NULL site marks unmet units."),
+            ("min_cost_assignment_within",", sites, capacities, demands, quantities, radius",format!(", [{a}], [2], [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost",0,"Maximize served integer units, then minimize cost. NULL site marks unmet units."),
+            ("p_center",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
             ("p_center_weighted",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
             ("p_median_exact",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, total_cost, combinations_checked",0,"Enumerate exactly p new sites. Minimize total weighted distance."),
             ("p_median_weighted_exact",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, total_cost, combinations_checked",0,"Enumerate exactly p new sites. Minimize total weighted distance."),
@@ -450,6 +452,22 @@ fn entries() -> Vec<Row> {
         "Enumerate exactly p new sites including redundant sites. Maximize covered weight.",
         "SELECT * FROM petgraph_max_coverage_weighted_exact('[(1,2,1)]',[],[1],1, 2, [2], [3]);"
             .into(),
+    );
+    add(
+        "min_cost_assignment",
+        "table",
+        "graph, sites, capacities, demands, quantities",
+        "demand, site, assigned, unmet, unit_cost, total_cost",
+        "Maximize served integer units, then minimize cost. NULL site marks unmet units.",
+        "SELECT * FROM petgraph_min_cost_assignment('[(1,2,1)]',[1],[2],[2],[3]);".into(),
+    );
+    add(
+        "min_cost_assignment_within",
+        "table",
+        "graph, sites, capacities, demands, quantities, radius",
+        "demand, site, assigned, unmet, unit_cost, total_cost",
+        "Maximize served integer units, then minimize cost. NULL site marks unmet units.",
+        "SELECT * FROM petgraph_min_cost_assignment_within('[(1,2,1)]',[1],[2],[2],[3], 2);".into(),
     );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows

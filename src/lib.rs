@@ -1103,6 +1103,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(routes::multi());
     reg!(routes::od());
     reg!(routes::radius());
+    reg!(routes::assignment::table(false));
+    reg!(routes::assignment::table(true));
     reg!(routes::median::table(
         "petgraph_p_median",
         false,

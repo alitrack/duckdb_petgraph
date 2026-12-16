@@ -601,6 +601,45 @@ requests exceeding any limit fail explicitly without heuristic fallback.
 These limits exclude graph storage and shortest-path work. See the
 [exhaustive comparisons](benchmarks/README.md#exact-facility-selection).
 
+### Capacity-constrained assignment
+
+`petgraph_min_cost_assignment(graph, sites, capacities, demands, quantities)`
+first maximizes served units, then minimizes their total travel cost. Supply
+and demand are nonnegative BIGINT units. Each list of IDs must be unique,
+match its quantity list and refer to graph nodes. The same ID may occur on
+both sides. Zero quantities are ignored. Demand can split across facilities.
+
+```sql
+FROM petgraph_min_cost_assignment('[(1,10,1),(1,11,2),(2,10,2),(2,11,100)]',[1,2],[1,1],[10,11],[1,1]) ORDER BY demand;
+```
+
+Site 2 serves demand 10 and site 1 serves demand 11. Both routes cost 2.
+Serving 10 first from its closest site would leave a route costing 100 for 11.
+
+```sql
+SELECT demand, site, assigned, unmet, unit_cost, total_cost
+FROM petgraph_min_cost_assignment_within(
+  '[(1,10,0.5),(2,10,1),(2,11,2)]',[1,2],[2,2],[10,11],[3,2],1
+) ORDER BY demand, site;
+```
+
+The final argument is a finite, nonnegative inclusive radius. Demand 10
+receives two units from site 1 and one from site 2. Demand 11 has two unmet
+units. Every positive shipment has its own row. Each remaining shortfall has
+one row with `assigned = 0` and NULL site and costs. Sum `assigned` and `unmet`
+together to recover requested units. `sum(total_cost)` covers only shipments
+and is NULL if no shipment exists. Multiple optimal allocations may tie.
+Both names support `_varchar` and `_bigint` for matching named graphs via
+`SELECT unnest(..., recursive := true)`.
+
+Only sites have capacity limits. Shortest paths run from facilities to demand
+nodes without edge congestion. The solver builds a bipartite transportation
+network for at most 1,000,000 positive site-demand pairs before filtering by
+reachability. `ac-library-rs` solves min-cost maximum flow with i128 costs
+scaled exactly from binary DOUBLE distances. Unsupported cost ranges and
+nonfinite shipment costs raise errors. Output quantities are BIGINT and
+reported costs use DOUBLE arithmetic. See [checks](benchmarks/README.md#capacity-constrained-assignment).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

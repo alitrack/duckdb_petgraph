@@ -382,6 +382,8 @@ pub(super) fn radius() -> Result<TableFunctionBuilder, ExtensionError> {
         .build()
 }
 
+#[path = "assignment.rs"]
+pub(super) mod assignment;
 #[path = "location.rs"]
 pub(super) mod location;
 #[path = "median.rs"]

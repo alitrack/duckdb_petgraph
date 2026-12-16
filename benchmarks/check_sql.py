@@ -567,3 +567,31 @@ for i, plan in exact:
         for row in plan
     )
 print("5001 mixed exact center plans passed")
+allocations = con.execute(
+    """select i,petgraph_min_cost_assignment_within_varchar('@batch14',['杭州长字符串节点'],[i%3],['001'],[2],2) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(allocations) == 5001
+for i, rows in allocations:
+    assert sum(r["assigned"] for r in rows) == i % 3
+    assert sum(r["unmet"] for r in rows) == 2 - i % 3
+    for z in rows:
+        assert z["demand"] == "001"
+        if z["unmet"]:
+            assert (
+                z["site"] is None and z["unit_cost"] is None and z["total_cost"] is None
+            )
+        else:
+            assert (z["site"], z["unit_cost"], z["total_cost"]) == (
+                "杭州长字符串节点",
+                2,
+                2 * (i % 3),
+            )
+print("5001 mixed assignment lists passed")
+rows = con.execute(
+    """from petgraph_min_cost_assignment_within('@route_chunks',[1],[3],range(5001)::int[],repeat([1],5001),0) order by demand"""
+).fetchall()
+assert rows == [
+    (i, 1, 1, 0, 0.0, 0.0) if i == 1 else (i, None, 0, 1, None, None)
+    for i in range(5001)
+]
+print("5001 integer assignment rows passed")
