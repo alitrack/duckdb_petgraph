@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-54	54
+68	68
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -771,3 +771,92 @@ query II
 SELECT len(petgraph_encode_bigint(list({src:i,dst:i+1,weight:1})).nodes), len(petgraph_dijkstra_bigint_list(list({src:i,dst:i+1,weight:1}),0)) FROM range(100000) t(i)
 ----
 100001	100001
+
+query I
+SELECT petgraph_cache_varchar([{src:'001',dst:'1',weight:2},{src:'1',dst:'杭州',weight:3}],'typed',1)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_dijkstra_varchar('@typed','001'),recursive:=true)) WHERE (node='001' AND distance=0) OR (node='1' AND distance=2) OR (node='杭州' AND distance=5)
+----
+3
+
+statement error
+SELECT * FROM petgraph_dijkstra('@typed',1)
+----
+typed
+
+statement error
+SELECT petgraph_dijkstra_bigint('@typed',1)
+----
+type mismatch
+
+statement error
+SELECT petgraph_cache_varchar([{src:'bad',dst:'x',weight:'NaN'::DOUBLE}],'typed',1)
+----
+finite
+
+query I
+SELECT petgraph_pagerank_varchar('@typed',0.85,100)[1].node='杭州'
+----
+1
+
+query I
+SELECT petgraph_cache_bigint([{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:3}],'typed',0)
+----
+1
+
+query II
+SELECT r[1].node=9007199254740993::BIGINT,r[1].distance=3 FROM (SELECT petgraph_dijkstra_bigint('@typed',9007199254740994) r)
+----
+1	1
+
+statement error
+SELECT petgraph_pagerank_varchar('@typed',0.85,100)
+----
+type mismatch
+
+statement ok
+SELECT * FROM petgraph_drop_graph('typed')
+
+statement error
+SELECT petgraph_edges_bigint('@typed')
+----
+not found
+
+query I
+SELECT petgraph_cache_bigint(list({src:i,dst:i+1,weight:1} ORDER BY i),'deep_scc',1) FROM range(100000) t(i)
+----
+100000
+
+query IIII
+SELECT count(*),count(DISTINCT scc_id),min(node),max(node) FROM (SELECT unnest(petgraph_scc_bigint('@deep_scc'),recursive:=true))
+----
+100001	100001	0	100000
+
+statement ok
+SELECT * FROM petgraph_drop_graph('deep_scc')
+
+query I
+SELECT petgraph_cache_bigint(list({src:i,dst:(i+1)%100000,weight:1} ORDER BY i),'cycle_scc',1) FROM range(100000) t(i)
+----
+100000
+
+query II
+SELECT count(*),count(DISTINCT scc_id) FROM (SELECT unnest(petgraph_scc_bigint('@cycle_scc'),recursive:=true))
+----
+100000	1
+
+query I
+SELECT petgraph_cache([{src:1,dst:2,weight:1}], 'cycle_scc', 1)
+----
+1
+
+statement error
+SELECT petgraph_edges_bigint('@cycle_scc')
+----
+type mismatch
+
+statement ok
+SELECT * FROM petgraph_drop_graph('cycle_scc')

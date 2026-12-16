@@ -6,6 +6,10 @@ use quack_rs::prelude::*;
 const ENCODE: u8 = 0;
 const RANK: u8 = 1;
 const DIST: u8 = 2;
+const CACHE: u8 = 3;
+#[path = "named_ids.rs"]
+mod named;
+pub(super) use named::Dictionary;
 
 fn edge_type(id: TypeId) -> LogicalType {
     LogicalType::list_from_logical(&LogicalType::struct_type(&[
@@ -56,7 +60,17 @@ fn register_type<const TEXT: bool>(
                 .function(callback::<TEXT, DIST>),
         )?;
     }
-    Ok(())
+    unsafe {
+        reg.register_scalar(
+            builder(format!("petgraph_cache_{suffix}"))
+                .param(Varchar)
+                .param(Integer)
+                .returns(Integer)
+                .volatile()
+                .function(callback::<TEXT, CACHE>),
+        )?;
+    }
+    named::register::<TEXT>(reg, suffix, id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,7 +184,26 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
                 w.read_f64(i),
             ));
         }
-        if OP == ENCODE {
+        if OP == CACHE {
+            let name = args[0].read_str(row);
+            let directed = args[1].read_i32(row);
+            if name.trim().is_empty() || name.contains('\0') || !matches!(directed, 0 | 1) {
+                return Err("expected nonempty graph name and directed = 0 or 1".into());
+            }
+            if edges.is_empty() || edges.iter().any(|e| !e.2.is_finite()) {
+                return Err("expected nonempty edge list with finite weights".into());
+            }
+            let count = i32::try_from(edges.len()).map_err(|_| "too many edges")?;
+            let dictionary = Dictionary::owned::<TEXT>(&keys)?;
+            super::cache_with_ids(
+                name,
+                &edges,
+                directed == 1,
+                Some(std::sync::Arc::new(dictionary)),
+            )
+            .map_err(|e| e.to_string())?;
+            *duckdb_vector_get_data(output).cast::<i32>().add(row) = count;
+        } else if OP == ENCODE {
             let (a, b) = (nodes.len(), encoded.len());
             nodes.extend(keys);
             encoded.extend(edges);
@@ -208,6 +241,9 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
             }
             entry(output, row, start, results.len());
         }
+    }
+    if OP == CACHE {
+        return Ok(());
     }
     if OP == ENCODE {
         let ids = resize(duckdb_struct_vector_get_child(output, 0), nodes.len())?;

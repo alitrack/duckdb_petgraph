@@ -35,7 +35,8 @@ pub(super) fn shortest(
 
 pub(super) fn components(g: &DiGraph<(), f64>, rev: &HashMap<NodeIndex, i32>) -> Vec<(i32, i32)> {
     let mut result = Vec::with_capacity(g.node_count());
-    for (id, component) in petgraph::algo::tarjan_scc(g).into_iter().enumerate() {
+    // The recursive Tarjan implementation overflows the host stack on deep paths.
+    for (id, component) in petgraph::algo::kosaraju_scc(g).into_iter().enumerate() {
         result.extend(component.into_iter().map(|n| (rev[&n], id as i32)));
     }
     result

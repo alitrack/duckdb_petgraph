@@ -41,13 +41,13 @@ pub(super) fn table(
                     .get(key)
                     .cloned()
                     .ok_or_else(|| ExtensionError::new(format!("graph '@{key}' not found")))?;
-                match snapshot {
+                match snapshot.integer()? {
                     CachedGraph::Directed {
                         graph, ni_to_id, ..
-                    } => method.run(&graph, &ni_to_id),
+                    } => method.run(graph, ni_to_id),
                     CachedGraph::Undirected {
                         graph, ni_to_id, ..
-                    } => method.run(&graph, &ni_to_id),
+                    } => method.run(graph, ni_to_id),
                 }
             } else {
                 let (g, _, rev) =

@@ -198,3 +198,74 @@ for name, _, _, columns, _, sql in examples:
     result.fetchall()
     assert actual == columns.split(", "), (name, actual, columns)
 print(len(examples), "help examples and output columns passed")
+
+# A replacement switches node IDs and weights together, even across connections.
+versions = [("企业一-00000000000001", "001", 3), ("公司二-00000000000002", "1", 7)]
+
+
+def publish(c, version):
+    a, b, w = version
+    assert c.execute(
+        "select petgraph_cache_varchar([{src:?,dst:?,weight:?}], 'changing', 1)",
+        [a, b, w],
+    ).fetchone() == (1,)
+
+
+publish(con, versions[0])
+start_together = Barrier(4)
+
+
+def race(worker_id):
+    c = con.cursor()
+    try:
+        start_together.wait(timeout=15)
+        for j in range(100):
+            if worker_id == 0:
+                publish(c, versions[j % 2])
+            else:
+                rows = c.execute(
+                    "select unnest(petgraph_edges_varchar('@changing'),recursive:=true)"
+                ).fetchall()
+                assert len(rows) == 1 and rows[0] in versions, rows
+    finally:
+        c.close()
+
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    list(pool.map(race, range(4)))
+assert con.execute("from petgraph_drop_graph('changing')").fetchone() == ("changing", 1)
+print("100 same-name replacements and 300 snapshot reads passed")
+
+for suffix, ids in [
+    ("bigint", [-(2**63), 2**63 - 1]),
+    ("varchar", ["", "001", "1", "杭州", "A\0B", "é", "é"]),
+]:
+    assert con.execute(
+        f"select petgraph_cache_{suffix}(list_transform(?::{suffix}[],lambda x: {{src:x,dst:x,weight:1}}), 'roundtrip',1)",
+        [ids],
+    ).fetchone() == (len(ids),)
+    edges = con.execute(
+        f"select unnest(petgraph_edges_{suffix}('@roundtrip'),recursive:=true)"
+    ).fetchall()
+    assert edges == [(key, key, 1) for key in ids]
+    for key in ids:
+        distances = con.execute(
+            f"select unnest(petgraph_dijkstra_{suffix}('@roundtrip',?::{suffix}),recursive:=true)",
+            [key],
+        ).fetchall()
+        assert dict(distances) == {v: 0 if key == v else float("inf") for v in ids}
+    assert con.execute("from petgraph_drop_graph('roundtrip')").fetchone() == (
+        "roundtrip",
+        1,
+    )
+
+assert con.execute(
+    """select sum(petgraph_cache_bigint([{src:i,dst:i+1,weight:i+1}], 'wide_'||i, 1)) from range(5001) t(i)"""
+).fetchone() == (5001,)
+results = con.execute(
+    """select i,petgraph_dijkstra_bigint('@wide_'||i,i) from range(5001) t(i) order by i"""
+).fetchall()
+assert len(results) == 5001
+for i, pairs in results:
+    assert pairs == [{"node": i, "distance": 0}, {"node": i + 1, "distance": i + 1}]
+print("typed cache ID roundtrip and 5001 named graphs passed")

@@ -80,3 +80,57 @@ print(
         for f in (lambda d: d > 1e-10, lambda d: abs(d) <= 1e-10, lambda d: d < -1e-10)
     ],
 )
+
+
+# Use sparse directed graphs without a forced cycle so that component IDs may
+# differ. Compare partitions, including isolated vertices represented by loops.
+def partition(rows):
+    groups = {}
+    for node, label in rows:
+        groups.setdefault(label, set()).add(node)
+    return {frozenset(group) for group in groups.values()}
+
+
+rng = random.Random(1609)
+checked = 0
+for seed in range(60):
+    n = rng.randrange(3, 25)
+    links = [(i, i, 1) for i in range(n)] + [
+        (rng.randrange(n), rng.randrange(n), rng.randrange(1, 10)) for _ in range(n * 2)
+    ]
+    digraph = nx.DiGraph()
+    for a, b, w in links:
+        digraph.add_edge(
+            a, b, weight=min(w, digraph.get_edge_data(a, b, {}).get("weight", w))
+        )
+    expected = {frozenset(group) for group in nx.strongly_connected_components(digraph)}
+    plain = c.execute(f"from petgraph_scc('{links}')").fetchall()
+    assert len(plain) == n and partition(plain) == expected
+    if len(sys.argv) > 2 and sys.argv[2] == "--integer-only":
+        checked += n
+        continue
+    ids = [f"节点-{seed}-000{i}" for i in range(n)]
+    edges = [{"src": ids[a], "dst": ids[b], "weight": w} for a, b, w in links]
+    assert c.execute(
+        "select petgraph_cache_varchar(?, 'nx', 1)", [edges]
+    ).fetchone() == (len(links),)
+    typed = c.execute(
+        "select unnest(petgraph_scc_varchar('@nx'),recursive:=true)"
+    ).fetchall()
+    assert len(typed) == n and partition(typed) == {
+        frozenset(ids[i] for i in group) for group in expected
+    }
+    costs = nx.single_source_dijkstra_path_length(digraph, 0)
+    rows = c.execute(
+        "select unnest(petgraph_dijkstra_varchar('@nx',?),recursive:=true)", [ids[0]]
+    ).fetchall()
+    assert len(rows) == n and dict(rows) == {
+        ids[i]: costs.get(i, math.inf) for i in range(n)
+    }
+    checked += n
+print(
+    "SCC partitions checked against NetworkX",
+    checked,
+    "nodes",
+    sys.argv[2:] or ["including VARCHAR SCC and Dijkstra"],
+)

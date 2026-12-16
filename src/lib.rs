@@ -41,7 +41,22 @@ enum CachedGraph {
     },
 }
 
-static GRAPH_REGISTRY: LazyLock<RwLock<HashMap<String, CachedGraph>>> =
+#[derive(Clone)]
+struct StoredGraph {
+    graph: CachedGraph,
+    dictionary: Option<Arc<typed_ids::Dictionary>>,
+}
+
+impl StoredGraph {
+    fn integer(&self) -> Result<&CachedGraph, ExtensionError> {
+        if self.dictionary.is_some() {
+            return Err(ExtensionError::new("typed graph requires a matching BIGINT or VARCHAR query"));
+        }
+        Ok(&self.graph)
+    }
+}
+
+static GRAPH_REGISTRY: LazyLock<RwLock<HashMap<String, StoredGraph>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 // ═══════════════════════════════════════════════
@@ -131,7 +146,7 @@ fn resolve_digraph(param: &str) -> std::result::Result<Snapshot<DiGraph<(), f64>
 fn resolve_directed(param: &str, for_path: bool) -> std::result::Result<Snapshot<DiGraph<(), f64>>, Box<dyn Error>> {
     if let Some(name) = param.strip_prefix('@') {
         let reg = GRAPH_REGISTRY.read().map_err(|e| e.to_string())?;
-        match reg.get(name) {
+        match reg.get(name).map(StoredGraph::integer).transpose()? {
             Some(CachedGraph::Directed { valid_path_weights: false, .. }) if for_path => Err(PATH_WEIGHT_ERROR.into()),
             Some(CachedGraph::Directed { graph, id_to_ni, ni_to_id, .. }) => Ok((
                 Arc::clone(graph), Arc::clone(id_to_ni), Arc::clone(ni_to_id),
@@ -150,7 +165,7 @@ fn resolve_directed(param: &str, for_path: bool) -> std::result::Result<Snapshot
 fn resolve_undigraph(param: &str) -> std::result::Result<Snapshot<UnGraph<(), f64>>, Box<dyn Error>> {
     if let Some(name) = param.strip_prefix('@') {
         let reg = GRAPH_REGISTRY.read().map_err(|e| e.to_string())?;
-        match reg.get(name) {
+        match reg.get(name).map(StoredGraph::integer).transpose()? {
             Some(CachedGraph::Undirected { graph, id_to_ni, ni_to_id, .. }) => Ok((
                 Arc::clone(graph), Arc::clone(id_to_ni), Arc::clone(ni_to_id),
             )),
@@ -222,6 +237,11 @@ fn list_child(list: &quack_rs::value::Value, i: usize) -> Result<quack_rs::value
 struct BuildGraphState { name: String, node_count: usize, edge_count: usize, directed: bool, done: bool }
 
 fn cache_graph(name: &str, edges: &[(i32,i32,f64)], directed: bool) -> Result<(usize,usize), ExtensionError> {
+    cache_with_ids(name, edges, directed, None)
+}
+
+fn cache_with_ids(name: &str, edges: &[(i32,i32,f64)], directed: bool,
+                  dictionary: Option<Arc<typed_ids::Dictionary>>) -> Result<(usize,usize), ExtensionError> {
     let (nc, ec, cached) = if directed {
         let (g, id_to_ni, ni_to_id) = build_digraph(edges);
         let nc = g.node_count();
@@ -256,7 +276,7 @@ fn cache_graph(name: &str, edges: &[(i32,i32,f64)], directed: bool) -> Result<(u
     let mut reg = GRAPH_REGISTRY
         .write()
         .map_err(|e| ExtensionError::new(e.to_string()))?;
-    let old = reg.insert(name.to_owned(), cached);
+    let old = reg.insert(name.to_owned(), StoredGraph { graph: cached, dictionary });
     drop(reg);
     drop(old);
     Ok((nc, ec))
@@ -307,7 +327,7 @@ fn build_petgraph_list_graphs() -> Result<TableFunctionBuilder, ExtensionError> 
             let reg = GRAPH_REGISTRY.read().map_err(|e| ExtensionError::new(e.to_string()))?;
             let mut entries = Vec::new();
             for (name, g) in reg.iter() {
-                match g {
+                match &g.graph {
                     CachedGraph::Directed { node_count, edge_count, .. } => entries.push((name.clone(), *node_count, *edge_count, true)),
                     CachedGraph::Undirected { node_count, edge_count, .. } => entries.push((name.clone(), *node_count, *edge_count, false)),
                 }
@@ -525,7 +545,7 @@ fn build_petgraph_betweenness_centrality() -> Result<TableFunctionBuilder, Exten
 }
 
 // ═══════════════════════════════════════════════
-// 8. petgraph_scc (Tarjan)
+// 8. petgraph_scc (iterative Kosaraju)
 // ═══════════════════════════════════════════════
 
 struct SccState { data: Vec<(i32, i32)>, offset: usize }
@@ -1117,11 +1137,7 @@ mod tests {
 
     #[test]
     fn cached_reads_share_snapshot_after_drop() {
-        let (g, ids, rev) = build_digraph(&[(1, 2, 1.0)]);
-        GRAPH_REGISTRY.write().unwrap().insert("snapshot".into(), CachedGraph::Directed {
-            valid_path_weights: valid_path_weights(&g), graph: Arc::new(g), id_to_ni: Arc::new(ids), ni_to_id: Arc::new(rev),
-            node_count: 2, edge_count: 1,
-        });
+        cache_graph("snapshot", &[(1, 2, 1.0)], true).unwrap();
         let a = resolve_digraph("@snapshot").unwrap();
         let b = resolve_digraph("@snapshot").unwrap();
         GRAPH_REGISTRY.write().unwrap().remove("snapshot");

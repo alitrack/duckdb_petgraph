@@ -109,7 +109,52 @@ GROUP BY tenant, start_id
 ) ranked ORDER BY tenant, distance;
 ```
 
-For the other algorithms, encode each graph once. The returned `nodes` list is
+### Named graphs with original IDs
+
+Create the graph once and use the original business keys in subsequent queries.
+The registry owns the dictionary. No SQL variable is required.
+
+```sql
+SELECT petgraph_cache_varchar(
+    list({src:a, dst:b, weight:w}), 'routes', 1
+) AS edge_count
+FROM (VALUES ('001','1',2), ('1','杭州',3)) e(a,b,w);
+
+SELECT * FROM (
+    SELECT unnest(petgraph_dijkstra_varchar('@routes','001'), recursive := true)
+) distances ORDER BY distance;
+
+SELECT unnest(petgraph_pagerank_varchar('@routes',0.85,100), recursive := true);
+SELECT * FROM petgraph_drop_graph('routes');
+```
+
+The example returns distances 0, 2 and 5 for `001`, `1` and `杭州`. Replace
+`varchar` with `bigint` throughout for signed 64-bit IDs. Each read returns a list
+of structs. Component and community numbers are integers local to that result.
+
+| Operation | VARCHAR example | Direction |
+|---|---|---|
+| Store or replace | `petgraph_cache_varchar(edges, name, directed)` | 1 directed, 0 undirected |
+| Read edges | `petgraph_edges_varchar('@g')` | Either |
+| Shortest distances | `petgraph_dijkstra_varchar('@g', source)` | Either |
+| Weighted PageRank | `petgraph_pagerank_varchar('@g', alpha, iterations)` | Directed |
+| Strong components | `petgraph_scc_varchar('@g')` | Directed |
+| Louvain | `petgraph_louvain_varchar('@g')` | Undirected projection of directed input |
+| Connected components | `petgraph_connected_components_varchar('@g')` | Undirected |
+
+Each lookup holds the graph and its matching dictionary together through output.
+Separate lookups can observe different versions. All ID types share one process-wide
+namespace. A successful replacement also replaces the dictionary. A failed row
+leaves the previous graph intact. Use `petgraph_list_graphs()` and
+`petgraph_drop_graph('g')` for all types. Cache changes are outside SQL transactions.
+Use matching typed readers. Integer-only readers cannot decode these names.
+
+SCC uses iterative Kosaraju traversal to support deep graphs. Component numbers
+can differ from earlier releases even for the same partition.
+
+### Explicit dictionaries for integer-only algorithms
+
+For algorithms without a typed reader, encode each graph once. The returned `nodes` list is
 sorted and distinct. `edges` preserves input order, parallel edges and weights,
 with one-based INTEGER endpoints. Decode node IDs with `nodes[node]`. Component
 numbers and distances are not node IDs. A path string holds encoded integers.
@@ -123,7 +168,7 @@ SELECT * FROM petgraph_drop_graph('routes');
 
 Keep the dictionary with the exact graph it encodes. Rebuilding with different
 nodes can change the indices. The SQL variable is connection-local and the named
-graph is process-local. The dictionary is not stored in the registry. Encoding
+graph is process-local. This manual `petgraph_cache` call stores only the encoded graph. Encoding
 materializes and sorts endpoints per group. Distinct node counts must fit a signed
 32-bit index. NULL and empty lists produce empty results. NULL endpoints, weights
 and algorithm parameters are rejected.
@@ -350,7 +395,7 @@ between tenants that require isolated graph registries.
 - [x] `petgraph_connected_components()` — DFS component labeling
 - [x] `petgraph_pagerank()` — PageRank with configurable alpha/iterations
 - [x] `petgraph_betweenness_centrality()` — Brandes' algorithm (hand-implemented, not in petgraph 0.7)
-- [x] `petgraph_scc()` — Tarjan's strongly connected components
+- [x] `petgraph_scc()` — Iterative strongly connected components
 - [x] `petgraph_mst()` — Kruskal's minimum spanning tree
 - [x] `petgraph_closeness_centrality()` — Closeness centrality (hand-implemented BFS)
 - [x] `petgraph_eigenvector_centrality()` — Eigenvector centrality (power iteration)

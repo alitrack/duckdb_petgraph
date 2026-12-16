@@ -8,6 +8,23 @@ pub(super) enum Task {
     Adamic,
 }
 
+pub(super) fn distances<T: petgraph::EdgeType>(
+    g: &petgraph::Graph<(), f64, T>,
+    start: NodeIndex,
+    rev: &HashMap<NodeIndex, i32>,
+) -> Result<Vec<(i32, f64)>, String> {
+    let distances = algo::dijkstra(g, start, None, |edge| *edge.weight());
+    if distances.values().any(|d| !d.is_finite()) {
+        return Err("path cost overflow".into());
+    }
+    let mut rows: Vec<_> = rev
+        .iter()
+        .map(|(i, id)| (*id, distances.get(i).copied().unwrap_or(f64::INFINITY)))
+        .collect();
+    rows.sort_unstable_by_key(|r| r.0);
+    Ok(rows)
+}
+
 impl Task {
     pub(super) fn value_name(self) -> &'static str {
         match self {
@@ -31,18 +48,7 @@ impl Task {
             .ok_or_else(|| format!("node '{source}' not in graph"))?;
         match self {
             Self::Jaccard | Self::Adamic => Ok(predict(g, rev, start, self)),
-            Self::Distance => {
-                let distances = algo::dijkstra(g, start, None, |edge| *edge.weight());
-                if distances.values().any(|d| !d.is_finite()) {
-                    return Err("path cost overflow".into());
-                }
-                let mut rows: Vec<_> = rev
-                    .iter()
-                    .map(|(i, id)| (*id, distances.get(i).copied().unwrap_or(f64::INFINITY)))
-                    .collect();
-                rows.sort_unstable_by_key(|r| r.0);
-                Ok(rows)
-            }
+            Self::Distance => distances(g, start, rev),
             Self::Personal => {
                 let (alpha, steps) = params.ok_or("missing ranking parameters")?;
                 Ok(pagerank::compute(g, rev, alpha, steps, Some(start))?)
@@ -83,7 +89,7 @@ pub(super) fn table(
                     let reg = GRAPH_REGISTRY
                         .read()
                         .map_err(|e| ExtensionError::new(e.to_string()))?;
-                    match reg.get(&graph[1..]) {
+                    match reg.get(&graph[1..]).map(StoredGraph::integer).transpose()? {
                         Some(CachedGraph::Undirected {
                             graph,
                             id_to_ni,

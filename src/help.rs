@@ -117,6 +117,70 @@ fn entries() -> Vec<Row> {
         ("varchar", "'001'::VARCHAR", "'杭州'::VARCHAR"),
     ] {
         let edges = format!("[{{src:{a},dst:{b},weight:2}}]");
+        let cache = |directed| {
+            format!("SELECT petgraph_cache_{suffix}({edges}, 'demo_{suffix}', {directed}) AS edge_count;")
+        };
+        add(
+            &format!("cache_{suffix}"),
+            "scalar",
+            "edges, name, directed",
+            "edge_count",
+            "Replace the named graph and its original IDs together.",
+            cache(1),
+        );
+        for (op, args, params, columns, directed, desc) in [
+            (
+                "edges",
+                "",
+                String::new(),
+                "src, dst, weight",
+                1,
+                "Read edges with original IDs.",
+            ),
+            (
+                "pagerank",
+                ", alpha, iterations",
+                ", 0.85, 100".into(),
+                "node, score",
+                1,
+                "Rank a directed named graph with original IDs.",
+            ),
+            (
+                "dijkstra",
+                ", source",
+                format!(", {a}"),
+                "node, distance",
+                1,
+                "Compute distances from an original ID on either graph direction.",
+            ),
+            (
+                "scc",
+                "",
+                String::new(),
+                "node, scc_id",
+                1,
+                "Strong components of a directed named graph.",
+            ),
+            (
+                "louvain",
+                "",
+                String::new(),
+                "node, community_id",
+                1,
+                "Weighted communities on the undirected projection of a directed named graph.",
+            ),
+            (
+                "connected_components",
+                "",
+                String::new(),
+                "node, component_id",
+                0,
+                "Connected components of an undirected named graph.",
+            ),
+        ] {
+            let name = format!("{op}_{suffix}");
+            add(&name,"scalar",&format!("graph{args}"),columns,desc,format!("{} SELECT unnest(petgraph_{name}('@demo_{suffix}'{params}), recursive := true);",cache(directed)));
+        }
         add(
             &format!("encode_{suffix}"),
             "scalar",
