@@ -412,3 +412,25 @@ only its local demand pair. On DuckDB 1.5.6 and 2.0.1 the solver examined 35
 subsets and opened 125000, 250000 and 375000. It served 15 units with 17 unmet
 at shipment cost 37. The script checks both search budget errors. This is a
 correctness check with a small candidate set.
+
+## Capacity-constrained outages
+
+`check_assignment.py` removes each provider from the NetworkX transportation
+network while preserving the road graph. It checks 7,200 scenarios across
+three ID types, four radius settings and 150 graphs with four providers.
+The reference checks maximum flow, cost and reachable demand. For movement
+metrics the script compares shipment quantities from separate SQL assignments
+because different optimal flows can have the same cost.
+
+`check_service.py` uses eight sites on the million-edge ring. Each supplies two
+nearby demand nodes with two units each. The figures below apply to each
+independent outage on DuckDB 1.5.6 and 2.0.1.
+
+| Radius | Capacity per site | Added unmet | Post-closure unreachable | Post-closure capacity gap | Reassigned | Cost delta |
+|---:|---:|---:|---:|---:|---:|---:|
+| 3 | 3 | 3 | 4 | 7 | 0 | -7 |
+| 18752 | 8 | 2 | 2 | 0 | 2 | 37494 |
+| 18753 | 8 | 0 | 0 | 0 | 4 | 75000 |
+
+The previous site reaches the two demand points at distances 18752 and 18753.
+These checks establish correctness at the inclusive limit. They do not measure speed.

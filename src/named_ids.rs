@@ -73,6 +73,8 @@ fn facility(op: u8) -> Option<median::Mode> {
 }
 
 const CAP: u8 = 29;
+const OUTAGE: u8 = 31;
+const OUTAGE_WITHIN: u8 = 32;
 const CAP_WITHIN: u8 = 30;
 const ASSIGN: u8 = 27;
 const ASSIGN_WITHIN: u8 = 28;
@@ -153,6 +155,31 @@ pub(super) fn register<const TEXT: bool>(
             assignment_fn("capacitated_p_median_within_exact", true, true)
                 .function(read::<TEXT, CAP_WITHIN>),
         )?;
+    }
+    for bounded in [false, true] {
+        let mut f = builder(if bounded {
+            "capacitated_failure_impact_within"
+        } else {
+            "capacitated_failure_impact"
+        });
+        for _ in 0..2 {
+            f = f
+                .param_logical(LogicalType::list(id))
+                .param_logical(LogicalType::list(TypeId::BigInt));
+        }
+        if bounded {
+            f = f.param(Double)
+        }
+        let f = f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+            &assignment::outage::columns(id),
+        )));
+        unsafe {
+            reg.register_scalar(if bounded {
+                f.function(read::<TEXT, OUTAGE_WITHIN>)
+            } else {
+                f.function(read::<TEXT, OUTAGE>)
+            })?;
+        }
     }
     let median_fn = |name, weighted, mode: median::Mode| {
         let mut f = builder(name)
@@ -380,6 +407,8 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | ASSIGN_WITHIN
             | CAP
             | CAP_WITHIN
+            | OUTAGE
+            | OUTAGE_WITHIN
     ) || facility(OP).is_some()
     {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
@@ -493,6 +522,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     graphs: &[StoredGraph],
     args: &[VectorReader],
 ) -> Result<(), String> {
+    let mut outages = Vec::new();
     let mut allocations = Vec::new();
     let mut medians = Vec::new();
     let mut plans = Vec::new();
@@ -530,7 +560,10 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
-        if matches!(OP, ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN) {
+        if matches!(
+            OP,
+            ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN | OUTAGE | OUTAGE_WITHIN
+        ) {
             let amounts = |col| -> Result<Vec<_>, String> {
                 let (child, range) = children(col)?;
                 range
@@ -544,8 +577,20 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     .collect()
             };
             let planning = matches!(OP, CAP | CAP_WITHIN);
-            let radius = matches!(OP, ASSIGN_WITHIN | CAP_WITHIN)
+            let radius = matches!(OP, ASSIGN_WITHIN | CAP_WITHIN | OUTAGE_WITHIN)
                 .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
+            if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
+                let rows = graph
+                    .outages((list(1)?, amounts(2)?), (list(3)?, amounts(4)?), radius)
+                    .map_err(|e| e.to_string())?;
+                let end = total
+                    .checked_add(rows.len())
+                    .ok_or("outage output too large")?;
+                entry(output, row, total, end);
+                outages.push((dict, total, rows));
+                total = end;
+                continue;
+            }
             let plan = if planning {
                 Some(((list(3)?, amounts(4)?), args[5].read_i32(row)))
             } else {
@@ -697,6 +742,16 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             _ => unreachable!(),
         }
         entry(output, row, start, results.len());
+    }
+    if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
+        let child = resize(output, total)?;
+        let cols = std::array::from_fn(|j| duckdb_struct_vector_get_child(child, j as _));
+        for (dict, start, rows) in outages {
+            for (i, row) in rows.iter().enumerate() {
+                row.write(&cols, start + i, |v, i, id| dict.key(id).write(v, i));
+            }
+        }
+        return Ok(());
     }
     if matches!(OP, ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN) {
         let child = resize(output, total)?;

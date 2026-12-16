@@ -145,6 +145,8 @@ fn entries() -> Vec<Row> {
                 1,
                 "Rank a directed named graph with original IDs.",
             ),
+            ("capacitated_failure_impact",", sites, capacities, demands, quantities",format!(", [{a}], [2], [{b}], [3]"),"site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta",0,"Reallocate after each site outage. Counts are units. Cost delta compares served shipments."),
+            ("capacitated_failure_impact_within",", sites, capacities, demands, quantities, radius",format!(", [{a}], [2], [{b}], [3], 1"),"site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta",0,"Reallocate after each site outage. Counts are units. Cost delta compares served shipments."),
             (
                 "capacitated_p_median_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",0,"Enumerate p new sites with capacities. Maximize served units then minimize cost."),
             ("capacitated_p_median_within_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",0,"Enumerate p new sites with capacities. Maximize served units then minimize cost."),
@@ -471,6 +473,8 @@ fn entries() -> Vec<Row> {
         "Maximize served integer units, then minimize cost. NULL site marks unmet units.",
         "SELECT * FROM petgraph_min_cost_assignment_within('[(1,2,1)]',[1],[2],[2],[3], 2);".into(),
     );
+    add("capacitated_failure_impact","table","graph, sites, capacities, demands, quantities","site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta","Reallocate after each site outage. Counts are units. Cost delta compares served shipments.","SELECT * FROM petgraph_capacitated_failure_impact('[(1,2,1)]',[1],[2],[2],[3]);".into());
+    add("capacitated_failure_impact_within","table","graph, sites, capacities, demands, quantities, radius","site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta","Reallocate after each site outage. Counts are units. Cost delta compares served shipments.","SELECT * FROM petgraph_capacitated_failure_impact_within('[(1,2,1)]',[1],[2],[2],[3], 1);".into());
     add(
         "capacitated_p_median_exact",
         "table",

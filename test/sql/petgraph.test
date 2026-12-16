@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-147	147
+153	153
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1717,5 +1717,59 @@ positive demand
 
 statement error
 FROM petgraph_capacitated_p_median_within_exact('[(1,2)]',[],[],[1],[1],1,[2],[3],NULL)
+----
+NULL
+
+query IIIIIIIIIIIIRRR
+FROM petgraph_capacitated_failure_impact('[(1,10,1),(2,10,2),(2,11,1)]',[1,2],[2,2],[10,11],[2,1]) ORDER BY site
+----
+1	2	3	0	2	1	1	1	0	1	0	1	3	3	0
+2	1	3	0	2	1	1	1	0	0	1	0	3	2	-1
+
+query IIIIR
+SELECT site,baseline_load,added_unmet,reassigned,cost_delta FROM petgraph_capacitated_failure_impact('[(1,10,0),(2,10,1),(2,11,0),(3,11,1)]',[1,2,3],[1,1,1],[10,11],[1,1]) ORDER BY site
+----
+1	1	0	2	2
+2	1	0	1	1
+3	0	0	0	0
+
+query IIII
+SELECT site,added_unmet,unreachable_unmet,capacity_unmet FROM petgraph_capacitated_failure_impact_within('[(2,1,1),(1,3,1)]',[1,2],[1,1],[3],[2],2) ORDER BY site
+----
+1	1	0	1
+2	1	0	1
+
+query III
+SELECT site,baseline_unmet,unreachable_unmet FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[0],[2],[3])
+----
+1	3	3
+
+query I
+SELECT count(*) FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[],[],[2],[3])
+----
+0
+
+query III
+SELECT site,baseline_served,unmet FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[1],[],[])
+----
+1	0	0
+
+statement error
+FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1,1],[1,2],[2],[1])
+----
+duplicate assignment ID
+
+statement error
+FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[1],[1,2],[9223372036854775807,1])
+----
+total demand exceeds BIGINT
+
+statement error
+FROM petgraph_capacitated_failure_impact_within('[(1,2,0)]',[1],[1],[2],[1],-1)
+----
+nonnegative radius
+
+statement error
+FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[NULL],[2],[1])
 ----
 NULL

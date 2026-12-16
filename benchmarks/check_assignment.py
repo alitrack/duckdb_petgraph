@@ -15,6 +15,7 @@ c.execute("LOAD '{}'".format(sys.argv[1].replace("'", "''")))
 rng = random.Random(1620)
 checks = shortages = splits = 0
 plans = idle = short = 0
+outages = 0
 for trial in range(150):
     directed = trial % 2
     nodes = list(range(9))
@@ -93,6 +94,70 @@ for trial in range(150):
             checks += 1
             shortages += int(optimum[0] < sum(needs))
             splits += int(any(v > 1 for v in served.values()))
+            impact_sql = sql.replace(
+                "min_cost_assignment", "capacitated_failure_impact"
+            )
+            impacts = c.execute(impact_sql, params).fetchall()
+            assert sorted(r[0] for r in impacts) == sorted(params[0])
+            for (
+                site,
+                load,
+                baseline,
+                prior,
+                after,
+                unmet,
+                added,
+                lost,
+                gained,
+                moved,
+                isolated,
+                limited,
+                before_cost,
+                after_cost,
+                delta,
+            ) in impacts:
+                failed = keys.index(site)
+                refnet = net.copy()
+                refnet.remove_node(failed)
+                ref = nx.max_flow_min_cost(refnet, "start", "end")
+                expected = sum(ref["start"].values()), nx.cost_of_flow(refnet, ref) / 4
+                assert load == used[failed] and (baseline, before_cost) == optimum
+                assert (
+                    after,
+                    after_cost,
+                ) == expected and delta == after_cost - before_cost
+                assert prior + baseline == unmet + after == sum(needs)
+                assert added == unmet - prior == lost - gained and 0 <= added <= load
+                assert isolated == sum(
+                    q
+                    for v, q in zip(targets, needs)
+                    if not any(
+                        caps[sites.index(u)] for u in refnet.predecessors(v + 10)
+                    )
+                )
+                assert limited == unmet - isolated >= 0
+                # Equal-cost optima may differ. Compare movement with the SQL flow chosen
+                # for the surviving sites, retaining the baseline for unused sites.
+                reduced = [x.copy() if isinstance(x, list) else x for x in params]
+                for ids in reduced[:2]:
+                    ids.pop(sites.index(failed))
+                new_rows = c.execute(sql, reduced).fetchall() if load else rows
+
+                def summarize(shipments):
+                    per_node, per_arc = Counter(), Counter()
+                    for d, u, q, *_ in shipments:
+                        per_node[d] += q
+                        per_arc[d, u] += q
+                    return per_node, per_arc
+
+                old_d, old_a = summarize(rows)
+                new_d, new_a = summarize(new_rows)
+                assert (lost, gained, moved) == (
+                    (old_d - new_d).total(),
+                    (new_d - old_d).total(),
+                    (old_d & new_d).total() - (old_a & new_a).total(),
+                )
+                outages += 1
             # Re-solve each independent choice of new sites on a separate network.
             fixed = trial % 2
             p = 1 + trial % 3
@@ -175,3 +240,4 @@ for trial in range(150):
             short += int(-neg < sum(needs))
 print("capacitated plans", plans, "with idle sites", idle, "with unmet", short)
 print("assignment plans", checks, "with unmet", shortages, "with split service", splits)
+print("individual capacitated outages", outages)

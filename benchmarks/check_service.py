@@ -193,3 +193,29 @@ for n, p, d, reason in [
         assert reason in str(exc), exc
     else:
         raise AssertionError("capacitated search limit ignored")
+# Every site serves its own two demands. A predecessor can take over exactly
+# at the one-segment distance plus the local offset, subject to spare capacity.
+for radius, capacity, expected in [
+    (3, 3, (3, 11, 4, 7, 0, -7)),
+    (18752, 8, (2, 2, 2, 0, 2, 37494)),
+    (18753, 8, (0, 0, 0, 0, 4, 75000)),
+]:
+    rows = c.execute(
+        "select site,added_unmet,unmet,unreachable_unmet,capacity_unmet,reassigned,cost_delta from petgraph_capacitated_failure_impact_within('@r',?,?,?,?,?) order by site",
+        [seeds, [capacity] * 8, targets, [2] * 16, radius],
+    ).fetchall()
+    assert rows == [(s, *expected) for s in seeds], rows
+    print("million-edge outage", radius, rows[0])
+try:
+    c.execute(
+        "from petgraph_capacitated_failure_impact('@r',range(101)::int[],repeat([1],101),range(1000)::int[],repeat([1],1000))"
+    ).fetchall()
+except duckdb.Error as exc:
+    assert "10000000 pair evaluations" in str(exc), exc
+else:
+    raise AssertionError("outage budget ignored")
+rows = c.execute(
+    "select site,baseline_load,added_unmet from petgraph_capacitated_failure_impact('@r',range(5001)::int[],[1]||repeat([0],5000),[0],[1]) order by site"
+).fetchall()
+assert rows == [(i, int(i == 0), int(i == 0)) for i in range(5001)]
+print("5001 integer outages passed")

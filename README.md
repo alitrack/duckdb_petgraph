@@ -676,6 +676,49 @@ count and D the positive demand count. It rejects `(F+N)*D` above 1,000,000,
 `C(N,p)` above 10,000 or `C(N,p)*(F+p)*D` above 10,000,000. Each combination
 requires a flow solve. See [validation](benchmarks/README.md#capacitated-site-selection).
 
+### Single-site outages with capacity constraints
+
+`petgraph_capacitated_failure_impact(graph, sites, capacities, demands, quantities)`
+returns one independent scenario per input site. The `_within` variant takes
+an inclusive final radius. Append `_bigint` or `_varchar` to either name for
+typed named graphs and expand the result with `unnest(..., recursive := true)`.
+
+```sql
+SELECT site, baseline_load, added_unmet, reassigned,
+       unreachable_unmet, capacity_unmet, cost_delta
+FROM petgraph_capacitated_failure_impact_within(
+  '[(1,10,0),(2,10,1),(2,11,0),(3,11,1)]',
+  [1,2,3], [1,1,1], [10,11], [1,1], 1
+) ORDER BY added_unmet DESC, reassigned DESC, site;
+```
+
+Closing site 1 shifts demand 10 to site 2 and demand 11 to site 3. The failed
+site carried one unit, two units change providers and service remains complete.
+Only supply is disabled. Traffic may still cross the site. Each scenario uses
+the same forward distances, maximizes served units and then minimizes cost.
+An unused or zero-capacity site retains the original plan when closed.
+
+- `baseline_load` belongs to `site`. `baseline_served`, `baseline_unmet` and
+  `baseline_cost` describe the whole network before closure. `served`, `unmet`
+  and `total_cost` describe the network after closure.
+- `lost` and `gained` sum decreases and increases in served quantity separately
+  by demand ID. `added_unmet = lost - gained = unmet - baseline_unmet`.
+- `reassigned` counts units still served at the same demand point that changed
+  provider, including cascading changes. It sums the smaller served quantity
+  at each demand and subtracts the sum of the smaller quantity on each
+  site-demand pair across plans. Equal-cost flows may differ in these counts.
+  The solver has no secondary preference for keeping assignments unchanged.
+- `unreachable_unmet` counts units with no route from a remaining positive
+  capacity site within the limit. `capacity_unmet` counts the remaining
+  shortfall. Together they equal post-closure `unmet`, including prior gaps.
+- `cost_delta` subtracts baseline from post-closure cost before conversion to
+  DOUBLE. Shipping fewer units can lower cost. Compare service levels first.
+
+Units are nonnegative BIGINTs and total demand must fit BIGINT. For S positive
+capacity sites and D positive demands, the limits are `S*D <= 1,000,000` and
+`S*S*D <= 10,000,000`, checked before shortest-path searches. See the
+[outage checks](benchmarks/README.md#capacity-constrained-outages).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

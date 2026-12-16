@@ -200,30 +200,7 @@ fn solve<T: petgraph::EdgeType>(
             ));
         }
     }
-    let mut arcs = vec![Vec::new(); sites.len()];
-    let mut exp = i32::MAX;
-    let mut hits = Vec::new();
-    for (i, &(s, _)) in sites.iter().enumerate() {
-        hits.clear();
-        let goals = if radius.is_none() {
-            demands.iter().map(|&(u, _)| u).collect()
-        } else {
-            HashSet::new()
-        };
-        let costs = search(g, s, goals, radius.map(|r| (r, &mut hits)), false)?;
-        for (j, &(u, _)) in demands.iter().enumerate() {
-            let Some(&d) = costs.get_item(u) else {
-                continue;
-            };
-            if !d.is_finite() {
-                return Err(ExtensionError::new("assignment path cost overflow"));
-            }
-            if d > 0. {
-                exp = exp.min(parts(d).1)
-            }
-            arcs[i].push((j, d));
-        }
-    }
+    let (arcs, exp) = routes(g, &sites, &demands, radius)?;
     // One common binary exponent makes integer objectives comparable across plans.
     let mut best = None;
     let mut winner = Vec::new();
@@ -268,6 +245,39 @@ fn solve<T: petgraph::EdgeType>(
         }
     }
     Ok(result)
+}
+type Routes = Vec<Vec<(usize, f64)>>;
+fn routes<T: petgraph::EdgeType>(
+    g: &petgraph::Graph<(), f64, T>,
+    sites: &[(NodeIndex, i64)],
+    demands: &[(NodeIndex, i64)],
+    radius: Option<f64>,
+) -> Result<(Routes, i32), ExtensionError> {
+    let mut arcs = vec![Vec::new(); sites.len()];
+    let mut exp = i32::MAX;
+    let mut hits = Vec::new();
+    for (i, &(s, _)) in sites.iter().enumerate() {
+        hits.clear();
+        let goals = if radius.is_none() {
+            demands.iter().map(|&(u, _)| u).collect()
+        } else {
+            HashSet::new()
+        };
+        let costs = search(g, s, goals, radius.map(|r| (r, &mut hits)), false)?;
+        for (j, &(u, _)) in demands.iter().enumerate() {
+            let Some(&d) = costs.get_item(u) else {
+                continue;
+            };
+            if !d.is_finite() {
+                return Err(ExtensionError::new("assignment path cost overflow"));
+            }
+            if d > 0. {
+                exp = exp.min(parts(d).1)
+            }
+            arcs[i].push((j, d));
+        }
+    }
+    Ok((arcs, exp))
 }
 fn transport(
     rev: &Reverse,
@@ -335,6 +345,17 @@ fn transport(
     }
     Ok((flow, cost, result))
 }
+fn read_pairs(bind: &BindInfo, col: u64, ids: &Forward) -> Result<Quantities, ExtensionError> {
+    let v = distance::arg(bind, col + 1)?;
+    let n = unsafe { duckdb_get_list_size(v.as_raw()) } as usize;
+    let mut amounts = Vec::with_capacity(n);
+    for i in 0..n {
+        amounts.push(list_child(&v, i)?.as_i64())
+    }
+    Ok((indexes(bind, col, ids)?, amounts))
+}
+#[path = "outage.rs"]
+pub(in super::super) mod outage;
 pub(in super::super) fn table(
     bounded: bool,
     planning: bool,
@@ -371,15 +392,7 @@ pub(in super::super) fn table(
         }
         let g = input(bind)?;
         let ids = g.route_ids()?;
-        let pairs = |col| -> Result<Quantities, ExtensionError> {
-            let v = distance::arg(bind, col + 1)?;
-            let n = unsafe { duckdb_get_list_size(v.as_raw()) } as usize;
-            let mut amounts = Vec::with_capacity(n);
-            for i in 0..n {
-                amounts.push(list_child(&v, i)?.as_i64())
-            }
-            Ok((indexes(bind, col, ids)?, amounts))
-        };
+        let pairs = |col| read_pairs(bind, col, ids);
         let radius = if bounded {
             Some(distance::arg(bind, if planning { 8 } else { 5 })?.as_f64())
         } else {

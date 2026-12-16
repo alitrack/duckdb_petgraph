@@ -623,3 +623,17 @@ for i, rows in plans:
             and selected["total_cost"] is None
         )
 print("5001 mixed capacitated plans passed")
+outages = con.execute(
+    """select i,petgraph_capacitated_failure_impact_within_varchar('@batch14',case when i%3=0 then [] else ['001','1'] end,case when i%3=0 then [] else [1,0] end,['杭州长字符串节点'],[2],(i%3)::double) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(outages) == 5001
+for i, rows in outages:
+    if i % 3 == 0:
+        assert rows == []
+    else:
+        assert [x["site"] for x in rows] == ["001", "1"]
+        assert [x["added_unmet"] for x in rows] == [int(i % 3 == 2), 0]
+        assert rows[0]["unreachable_unmet"] == 2 and rows[1]["capacity_unmet"] == int(
+            i % 3 == 2
+        )
+print("5001 mixed typed outages passed")
