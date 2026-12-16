@@ -203,3 +203,79 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
             ], case
             requests += len(actual)
     print("NetworkX nearest nodes and OD requests passed", nodes, requests)
+    checked_nodes = checked_od = checked_radius = 0
+    for case in range(60):
+        directed = case % 2
+        graph = nx.MultiDiGraph() if directed else nx.MultiGraph()
+        n = rng.randrange(6, 20)
+        suffix = "varchar" if case % 4 < 2 else "bigint"
+        keys = (
+            ["001", "1", "杭州站点" * 6, ""] + [str(i) for i in range(4, n)]
+            if suffix == "varchar"
+            else [-(2**63), 2**63 - 1] + [2**53 + i for i in range(n - 2)]
+        )
+        links = [(v, v, 0.0) for v in keys]
+        for _ in range(2 * n):
+            a, b = rng.sample(keys[:-1], 2)
+            links.extend(
+                (
+                    a,
+                    b,
+                    rng.choice(
+                        [0.0, 1.0, 2.0, 4.0] if case % 8 < 4 else [0.0, 0.1, 0.3, 2.0]
+                    ),
+                )
+                for _ in range(2)
+            )
+        graph.add_weighted_edges_from(links)
+        edges = [{"src": a, "dst": b, "weight": w} for a, b, w in links]
+        c.execute(
+            f"select petgraph_cache_{suffix}(?, 'typed14', {directed})", [edges]
+        ).fetchall()
+        ref = dict(nx.all_pairs_dijkstra_path_length(graph))
+        sources = keys[2::-1]
+        result_row = c.execute(
+            f"select petgraph_multi_source_dijkstra_{suffix}('@typed14',?)", [sources]
+        ).fetchone()
+        assert result_row is not None
+        got = result_row[0]
+        assert len(got) == n and {z["node"] for z in got} == set(keys)
+        for z in got:
+            assert (z["distance"], z["nearest_source"]) == min(
+                ((ref[u][z["node"]], u) for u in sources if z["node"] in ref[u]),
+                default=(math.inf, None),
+            ), (case, z)
+        checked_nodes += n
+        for a, b in [(keys, keys[:1] * n), (keys[:1] * n, keys)]:
+            result_row = c.execute(
+                f"select petgraph_od_distances_{suffix}('@typed14',?,?)", [a, b]
+            ).fetchone()
+            assert result_row is not None
+            got = result_row[0]
+            assert got == [
+                {
+                    "request_id": i,
+                    "origin": u,
+                    "destination": v,
+                    "distance": ref[u].get(v, math.inf),
+                }
+                for i, (u, v) in enumerate(zip(a, b), 1)
+            ], case
+            checked_od += len(got)
+        for radius in [0.0, 0.3, 2.0, 10.0]:
+            result_row = c.execute(
+                f"select petgraph_within_distance_{suffix}('@typed14',?,?)",
+                [keys[0], radius],
+            ).fetchone()
+            assert result_row is not None
+            got = result_row[0]
+            assert sorted((z["node"], z["distance"]) for z in got) == sorted(
+                (v, d) for v, d in ref[keys[0]].items() if d <= radius
+            )
+            checked_radius += 1
+    print(
+        "NetworkX typed nearest, trips, radius queries passed",
+        checked_nodes,
+        checked_od,
+        checked_radius,
+    )

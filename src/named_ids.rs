@@ -48,6 +48,9 @@ impl Dictionary {
         .map_err(|_| "node not in graph".into())
     }
 }
+const MULTI: u8 = 8;
+const OD: u8 = 9;
+const WITHIN: u8 = 10;
 const EDGES: u8 = 4;
 const SCC: u8 = 5;
 const LOUVAIN: u8 = 6;
@@ -69,6 +72,35 @@ pub(super) fn register<const TEXT: bool>(
         LogicalType::list_from_logical(&LogicalType::struct_type(&[("node", id), (metric, ty)]))
     };
     unsafe {
+        reg.register_scalar(
+            builder("multi_source_dijkstra")
+                .param_logical(LogicalType::list(id))
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", id), ("nearest_source", id), ("distance", Double)],
+                )))
+                .function(read::<TEXT, MULTI>),
+        )?;
+        reg.register_scalar(
+            builder("od_distances")
+                .param_logical(LogicalType::list(id))
+                .param_logical(LogicalType::list(id))
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[
+                        ("request_id", TypeId::BigInt),
+                        ("origin", id),
+                        ("destination", id),
+                        ("distance", Double),
+                    ],
+                )))
+                .function(read::<TEXT, OD>),
+        )?;
+        reg.register_scalar(
+            builder("within_distance")
+                .param(id)
+                .param(Double)
+                .returns_logical(output("distance", Double))
+                .function(read::<TEXT, WITHIN>),
+        )?;
         reg.register_scalar(
             builder("edges")
                 .returns_logical(edge_type(id))
@@ -143,6 +175,9 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
         }
         graphs.push(snapshot::<TEXT>(args[0].read_str(row))?);
     }
+    if OP == MULTI || OP == OD || OP == WITHIN {
+        return routes::<TEXT, OP>(input, output, &graphs, &args);
+    }
     let mut triples = Vec::new();
     let mut labels = Vec::new();
     let mut scores = Vec::new();
@@ -186,6 +221,7 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
                 _ => return Err("expected undirected graph".into()),
             },
             CachedGraph::Undirected {
+                valid_path_weights,
                 graph: g,
                 id_to_ni: ids,
                 ni_to_id: rev,
@@ -197,7 +233,7 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
                         .map(|e| (node(rev[&e.source()]), node(rev[&e.target()]), e.weight)),
                 ),
                 DIST => {
-                    if g.raw_edges().iter().any(|e| e.weight < 0.) {
+                    if !valid_path_weights {
                         return Err(PATH_WEIGHT_ERROR.into());
                     }
                     scores.extend(
@@ -241,6 +277,112 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             k.write(a, i);
             *values.add(i) = x;
         }
+    }
+    Ok(())
+}
+// Keep dictionaries pinned across reserve. Write strings only after final allocation.
+unsafe fn routes<const TEXT: bool, const OP: u8>(
+    input: duckdb_data_chunk,
+    output: duckdb_vector,
+    graphs: &[StoredGraph],
+    args: &[VectorReader],
+) -> Result<(), String> {
+    let mut results = Vec::new();
+    for (row, item) in graphs.iter().enumerate() {
+        let start = results.len();
+        let dict = item.dictionary.as_deref().ok_or("missing dictionary")?;
+        let graph = &item.graph;
+        let ids = graph.route_ids().map_err(|e| e.to_string())?;
+        let index = |key| dict.lookup(key).map(|id| ids[&id]);
+        let list = |col| -> Result<Vec<_>, String> {
+            let vector = duckdb_data_chunk_get_vector(input, col);
+            let ent = &*duckdb_vector_get_data(vector)
+                .cast::<duckdb_list_entry>()
+                .add(row);
+            let n = duckdb_list_vector_get_size(vector);
+            let end = ent
+                .offset
+                .checked_add(ent.length)
+                .filter(|&x| x <= n)
+                .ok_or("invalid node list")?;
+            let child = VectorReader::from_vector(duckdb_list_vector_get_child(vector), n as usize);
+            (ent.offset as usize..end as usize)
+                .map(|i| {
+                    if !child.is_valid(i) {
+                        return Err("NULL node".into());
+                    }
+                    dict.lookup(Key::read::<TEXT>(&child, i)).map(|id| ids[&id])
+                })
+                .collect()
+        };
+        match OP {
+            MULTI => {
+                let state = graph.nearest(&list(1)?).map_err(|e| e.to_string())?;
+                for (i, d) in state.costs.into_iter().enumerate() {
+                    results.push((
+                        0,
+                        dict.key(state.rev.0[i]),
+                        (!d.is_nan()).then(|| dict.key(state.owners[i])),
+                        if d.is_nan() { f64::INFINITY } else { d },
+                    ));
+                }
+            }
+            OD => {
+                let state = graph.trips(list(1)?, list(2)?).map_err(|e| e.to_string())?;
+                for (i, d) in state.values.into_iter().enumerate() {
+                    results.push((
+                        i as i64 + 1,
+                        dict.key(state.rev[&state.origins[i]]),
+                        Some(dict.key(state.rev[&state.destinations[i]])),
+                        d,
+                    ));
+                }
+            }
+            WITHIN => {
+                let u = index(Key::read::<TEXT>(&args[1], row))?;
+                for (node, d) in graph
+                    .within(u, args[2].read_f64(row))
+                    .map_err(|e| e.to_string())?
+                {
+                    results.push((0, dict.key(node), None, d));
+                }
+            }
+            _ => unreachable!(),
+        }
+        entry(output, row, start, results.len());
+    }
+    let child = resize(output, results.len())?;
+    if results.is_empty() {
+        return Ok(());
+    }
+    let field = |i| duckdb_struct_vector_get_child(child, i);
+    let a = field(u64::from(OP == OD));
+    let b = field(if OP == OD { 2 } else { 1 });
+    let values = duckdb_vector_get_data(field(match OP {
+        OD => 3,
+        MULTI => 2,
+        _ => 1,
+    }))
+    .cast::<f64>();
+    if OP == MULTI {
+        duckdb_vector_ensure_validity_writable(b);
+    }
+    for (i, (request, node, other, d)) in results.into_iter().enumerate() {
+        if OP == OD {
+            *duckdb_vector_get_data(field(0)).cast::<i64>().add(i) = request;
+        }
+        node.write(a, i);
+        if OP == MULTI {
+            duckdb_validity_set_row_validity(
+                duckdb_vector_get_validity(b),
+                i as u64,
+                other.is_some(),
+            );
+        }
+        if let Some(key) = other {
+            key.write(b, i);
+        }
+        *values.add(i) = d;
     }
     Ok(())
 }

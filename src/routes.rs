@@ -1,4 +1,4 @@
-//! Directed multi-source and paired origin/destination distances.
+//! Multi-source, paired origin/destination and bounded searches.
 use super::*;
 use libduckdb_sys::{
     duckdb_validity_set_row_validity, duckdb_vector_ensure_validity_writable,
@@ -8,9 +8,74 @@ use quack_rs::table::BindInfo;
 use rustworkx_core::distancemap::DistanceMap;
 use std::{cmp::Reverse as Min, collections::BinaryHeap};
 
-fn input(bind: &BindInfo) -> Result<Snapshot<DiGraph<(), f64>>, ExtensionError> {
-    let graph = distance::arg(bind, 0)?.as_str_or("").to_string();
-    resolve_directed(&graph, true).map_err(|e| ExtensionError::new(e.to_string()))
+fn input(bind: &BindInfo) -> Result<CachedGraph, ExtensionError> {
+    let arg = distance::arg(bind, 0)?;
+    let text = arg.as_str_or("");
+    if let Some(name) = text.strip_prefix('@') {
+        let reg = GRAPH_REGISTRY
+            .read()
+            .map_err(|e| ExtensionError::new(e.to_string()))?;
+        return Ok(reg
+            .get(name)
+            .ok_or_else(|| ExtensionError::new("graph not found"))?
+            .integer()?
+            .clone());
+    }
+    let (graph, id_to_ni, ni_to_id) =
+        resolve_directed(&text, true).map_err(|e| ExtensionError::new(e.to_string()))?;
+    Ok(CachedGraph::Directed {
+        node_count: graph.node_count(),
+        edge_count: graph.edge_count(),
+        graph,
+        id_to_ni,
+        ni_to_id,
+        valid_path_weights: true,
+    })
+}
+impl CachedGraph {
+    pub(super) fn route_ids(&self) -> Result<&Forward, ExtensionError> {
+        match self {
+            Self::Directed {
+                valid_path_weights: true,
+                id_to_ni,
+                ..
+            }
+            | Self::Undirected {
+                valid_path_weights: true,
+                id_to_ni,
+                ..
+            } => Ok(id_to_ni),
+            _ => Err(ExtensionError::new(PATH_WEIGHT_ERROR)),
+        }
+    }
+}
+// Only the graph type varies. Both variants retain the same immutable ID snapshot.
+macro_rules! dispatch {
+    ($g:expr, $kernel:ident, $($arg:expr),+) => {
+        match $g {
+            CachedGraph::Directed { graph, ni_to_id, .. } => $kernel(graph, ni_to_id.clone(), $($arg),+),
+            CachedGraph::Undirected { graph, ni_to_id, .. } => $kernel(graph, ni_to_id.clone(), $($arg),+),
+        }
+    };
+}
+impl CachedGraph {
+    pub(super) fn nearest(&self, sources: &[NodeIndex]) -> Result<Nearest, ExtensionError> {
+        dispatch!(self, nearest, sources)
+    }
+    pub(super) fn trips(
+        &self,
+        a: Vec<NodeIndex>,
+        b: Vec<NodeIndex>,
+    ) -> Result<Pairs, ExtensionError> {
+        dispatch!(self, pairs, a, b)
+    }
+    pub(super) fn within(
+        &self,
+        start: NodeIndex,
+        radius: f64,
+    ) -> Result<Vec<(i32, f64)>, ExtensionError> {
+        dispatch!(self, within, start, radius)
+    }
 }
 fn indexes(bind: &BindInfo, col: u64, ids: &Forward) -> Result<Vec<NodeIndex>, ExtensionError> {
     let list = distance::arg(bind, col)?;
@@ -28,14 +93,14 @@ fn indexes(bind: &BindInfo, col: u64, ids: &Forward) -> Result<Vec<NodeIndex>, E
 }
 // Scores start at +0 and weights are finite and nonnegative. IEEE bits therefore
 // sort by cost, including +infinity. The second key resolves zero-cost ties.
-struct Nearest {
-    rev: Arc<Reverse>,
-    costs: Vec<f64>,
-    owners: Vec<i32>,
+pub(super) struct Nearest {
+    pub(super) rev: Arc<Reverse>,
+    pub(super) costs: Vec<f64>,
+    pub(super) owners: Vec<i32>,
     pos: usize,
 }
-fn nearest(
-    g: &DiGraph<(), f64>,
+fn nearest<T: petgraph::EdgeType>(
+    g: &petgraph::Graph<(), f64, T>,
     rev: Arc<Reverse>,
     sources: &[NodeIndex],
 ) -> Result<Nearest, ExtensionError> {
@@ -96,8 +161,9 @@ pub(super) fn multi() -> Result<TableFunctionBuilder, ExtensionError> {
         .param(TypeId::Varchar)
         .param_logical(LogicalType::list(TypeId::Integer))
         .with_state::<Nearest, _>(|bind| {
-            let (g, ids, rev) = input(bind)?;
-            let state = nearest(&g, rev, &indexes(bind, 1, &ids)?)?;
+            let g = input(bind)?;
+            let ids = g.route_ids()?;
+            let state = g.nearest(&indexes(bind, 1, ids)?)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("nearest_source", TypeId::Integer);
             bind.add_result_column("distance", TypeId::Double);
@@ -131,16 +197,17 @@ pub(super) fn multi() -> Result<TableFunctionBuilder, ExtensionError> {
 
 // Reversing a floating-point sum can change its rounded result. Require all
 // simple paths to stay within the exact integer range of DOUBLE.
-fn reversible(g: &DiGraph<(), f64>) -> bool {
+fn reversible<T: petgraph::EdgeType>(g: &petgraph::Graph<(), f64, T>) -> bool {
     let max = ((1u64 << 53) / g.node_count().saturating_sub(1).max(1) as u64) as f64;
     g.raw_edges()
         .iter()
         .all(|e| e.weight <= max && e.weight.fract() == 0.)
 }
-fn search(
-    g: &DiGraph<(), f64>,
+fn search<T: petgraph::EdgeType>(
+    g: &petgraph::Graph<(), f64, T>,
     root: NodeIndex,
     mut goals: HashSet<NodeIndex>,
+    mut bounded: Option<(f64, &mut Vec<(NodeIndex, f64)>)>,
     backward: bool,
 ) -> Result<distance::Pages, ExtensionError> {
     let mut costs = distance::Pages::build(g.node_count());
@@ -156,7 +223,9 @@ fn search(
         if costs.get_item(u) != Some(&cost) {
             continue;
         }
-        if goals.remove(&u) {
+        if let Some((_, rows)) = &mut bounded {
+            rows.push((u, cost));
+        } else if goals.remove(&u) {
             if !cost.is_finite() {
                 return Err(ExtensionError::new("path cost overflow"));
             }
@@ -171,6 +240,9 @@ fn search(
                 edge.target()
             };
             let d = cost + edge.weight();
+            if bounded.as_ref().is_some_and(|(limit, _)| d > *limit) {
+                continue;
+            }
             if costs.get_item(v).is_none_or(|&old| d < old) {
                 costs.put_item(v, d);
                 heap.push(Min((d.to_bits(), v)));
@@ -179,15 +251,15 @@ fn search(
     }
     Ok(costs)
 }
-struct Pairs {
-    rev: Arc<Reverse>,
-    origins: Vec<NodeIndex>,
-    destinations: Vec<NodeIndex>,
-    values: Vec<f64>,
+pub(super) struct Pairs {
+    pub(super) rev: Arc<Reverse>,
+    pub(super) origins: Vec<NodeIndex>,
+    pub(super) destinations: Vec<NodeIndex>,
+    pub(super) values: Vec<f64>,
     pos: usize,
 }
-fn pairs(
-    g: &DiGraph<(), f64>,
+fn pairs<T: petgraph::EdgeType>(
+    g: &petgraph::Graph<(), f64, T>,
     rev: Arc<Reverse>,
     origins: Vec<NodeIndex>,
     destinations: Vec<NodeIndex>,
@@ -211,7 +283,7 @@ fn pairs(
     }
     for (root, requests) in groups {
         let goals = requests.iter().map(|&i| targets[i]).collect();
-        let costs = search(g, root, goals, backward)?;
+        let costs = search(g, root, goals, None, backward)?;
         for i in requests {
             values[i] = costs.get_item(targets[i]).copied().unwrap_or(f64::INFINITY);
         }
@@ -230,8 +302,9 @@ pub(super) fn od() -> Result<TableFunctionBuilder, ExtensionError> {
         .param_logical(LogicalType::list(TypeId::Integer))
         .param_logical(LogicalType::list(TypeId::Integer))
         .with_state::<Pairs, _>(|bind| {
-            let (g, ids, rev) = input(bind)?;
-            let state = pairs(&g, rev, indexes(bind, 1, &ids)?, indexes(bind, 2, &ids)?)?;
+            let g = input(bind)?;
+            let ids = g.route_ids()?;
+            let state = g.trips(indexes(bind, 1, ids)?, indexes(bind, 2, ids)?)?;
             bind.add_result_column("request_id", TypeId::BigInt);
             bind.add_result_column("origin", TypeId::Integer);
             bind.add_result_column("destination", TypeId::Integer);
@@ -254,6 +327,54 @@ pub(super) fn od() -> Result<TableFunctionBuilder, ExtensionError> {
                 }
                 write_f64_col(raw, 3, &s.values[s.pos..], n);
                 s.pos += n;
+                duckdb_data_chunk_set_size(raw, n as _);
+            }
+            Ok(())
+        })
+        .build()
+}
+fn within<T: petgraph::EdgeType>(
+    g: &petgraph::Graph<(), f64, T>,
+    rev: Arc<Reverse>,
+    start: NodeIndex,
+    radius: f64,
+) -> Result<Vec<(i32, f64)>, ExtensionError> {
+    if !radius.is_finite() || radius < 0. {
+        return Err(ExtensionError::new("expected finite nonnegative radius"));
+    }
+    let mut rows = Vec::new();
+    search(g, start, HashSet::new(), Some((radius, &mut rows)), false)?;
+    Ok(rows.into_iter().map(|(u, d)| (rev[&u], d)).collect())
+}
+pub(super) fn radius() -> Result<TableFunctionBuilder, ExtensionError> {
+    TableFunctionBuilder::new("petgraph_within_distance")
+        .param(TypeId::Varchar)
+        .param(TypeId::Integer)
+        .param(TypeId::Double)
+        .with_state::<std::vec::IntoIter<(i32, f64)>, _>(|bind| {
+            let g = input(bind)?;
+            let source = distance::arg(bind, 1)?.as_i32();
+            let limit = distance::arg(bind, 2)?.as_f64();
+            let start = *g
+                .route_ids()?
+                .get(&source)
+                .ok_or_else(|| ExtensionError::new("node not in graph"))?;
+            bind.add_result_column("node", TypeId::Integer);
+            bind.add_result_column("distance", TypeId::Double);
+            Ok(g.within(start, limit)?.into_iter())
+        })
+        .scan(|rows, chunk| {
+            let raw = chunk.as_raw();
+            unsafe {
+                let n = rows.len().min(duckdb_vector_size() as usize);
+                let nodes =
+                    duckdb_vector_get_data(duckdb_data_chunk_get_vector(raw, 0)).cast::<i32>();
+                let costs =
+                    duckdb_vector_get_data(duckdb_data_chunk_get_vector(raw, 1)).cast::<f64>();
+                for (i, (node, cost)) in rows.take(n).enumerate() {
+                    *nodes.add(i) = node;
+                    *costs.add(i) = cost;
+                }
                 duckdb_data_chunk_set_size(raw, n as _);
             }
             Ok(())

@@ -362,7 +362,7 @@ SELECT * FROM petgraph_multi_source_dijkstra('@depots', [2,1]) ORDER BY node;
 SELECT * FROM petgraph_od_distances('@depots', [1,4,1], [4,1,4]) ORDER BY request_id;
 ```
 
-Both table functions accept inline edges or a directed INTEGER graph with finite,
+Both table functions accept directed inline edges or a directed or undirected named INTEGER graph with finite,
 nonnegative weights. All supplied IDs must exist. NULL arguments and NULL list
 entries raise errors. These two functions have no `_list` variant.
 
@@ -384,6 +384,36 @@ OD stays forward to preserve DOUBLE addition order. Nearest-source searches then
 process sources in ascending ID order, skipping dominated arrivals to preserve
 rounded ties. This can take up to one search per distinct source. Overflow of a
 requested minimum distance raises an error.
+
+### Cost limits and business IDs
+
+`petgraph_within_distance(graph, source, radius)` returns `node, distance` for
+reachable nodes at cost at most `radius`, including the source and zero-cost
+neighbors at radius zero. The radius and weights must be finite and nonnegative.
+Use directed inline edges or a directed or undirected INTEGER named graph.
+A bounded search skips over-limit candidates. When most nodes qualify, full
+Dijkstra with a SQL filter can be faster. See the [radius measurements](benchmarks/README.md#radius-queries).
+
+```sql
+SELECT * FROM petgraph_within_distance('[(1,2,0),(2,3,2),(1,4,3)]',1,2) ORDER BY node;
+```
+
+For named BIGINT and VARCHAR graphs append `_bigint` or `_varchar` to
+`petgraph_multi_source_dijkstra`, `petgraph_od_distances` or
+`petgraph_within_distance`. These scalar functions return a materialized
+`LIST<STRUCT>` per input row. They support both graph directions. Distinct text
+IDs retain leading zeros. Ties use numeric order for BIGINT and UTF-8 byte order
+for VARCHAR, independent of SQL collation. OD numbering restarts at one per list.
+
+```sql
+SELECT petgraph_cache_varchar([{src:'001',dst:'杭州',weight:2},{src:'1',dst:'杭州',weight:2}],'stations',0);
+SELECT unnest(petgraph_od_distances_varchar('@stations',['杭州','001'],['1','1']),recursive:=true);
+SELECT unnest(petgraph_within_distance_varchar('@stations','杭州',2),recursive:=true);
+SELECT unnest(petgraph_multi_source_dijkstra_varchar('@stations',['1','001']),recursive:=true);
+```
+
+Here the undirected trips cost 2 and 4. Both sources are two units from 杭州,
+so `001` wins the tie. Use `ORDER BY` when result order matters.
 
 ### Source-based analytics
 

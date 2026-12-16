@@ -478,3 +478,25 @@ assert con.execute(
     f"from petgraph_od_distances('@route_chunks',{origins},{[0] * 5001}) order by request_id"
 ).fetchall() == [(i + 1, i, 0, float("inf") if i else 0.0) for i in origins]
 print("5001 nearest-source validity bits and OD rows passed")
+con.execute(
+    "select petgraph_cache_varchar([{src:'001',dst:'杭州长字符串节点',weight:2},{src:'1',dst:'1',weight:0}],'batch14',0)"
+)
+rows = con.execute("""select i,petgraph_multi_source_dijkstra_varchar('@batch14',[s]),
+ petgraph_od_distances_varchar('@batch14',if(i%2=0,[s,s],[]),if(i%2=0,[s,'杭州长字符串节点'],[])),
+ petgraph_within_distance_varchar('@batch14',s,2)
+ from (select i,if(i%3=0,'1','001') s from range(5001)t(i)) order by i""").fetchall()
+assert len(rows) == 5001
+for i, nearest, od, within in rows:
+    seed = "1" if i % 3 == 0 else "001"
+    reachable = {"1"} if seed == "1" else {"001", "杭州长字符串节点"}
+    assert {x["node"] for x in within} == reachable
+    assert len(nearest) == 3 and all(
+        x["nearest_source"] == (seed if x["node"] in reachable else None)
+        for x in nearest
+    )
+    assert [x["request_id"] for x in od] == ([] if i % 2 else [1, 2])
+    if od:
+        assert od[1]["destination"] == "杭州长字符串节点" and od[1]["distance"] == (
+            2 if seed == "001" else float("inf")
+        )
+print("5001 mixed typed route rows passed")

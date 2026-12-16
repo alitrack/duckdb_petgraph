@@ -41,6 +41,7 @@ enum CachedGraph {
         edge_count: usize,
     },
     Undirected {
+        valid_path_weights: bool,
         graph: Arc<UnGraph<(), f64>>,
         id_to_ni: Arc<Forward>,
         ni_to_id: Arc<Reverse>,
@@ -267,6 +268,7 @@ fn publish_graph(name: &str, (g, id_to_ni, ni_to_id): DiGraphParts, directed: bo
             },
         )
     } else {
+        let valid_path_weights = valid_path_weights(&g);
         let g = g.into_edge_type::<petgraph::Undirected>();
         let nc = g.node_count();
         let ec = g.edge_count();
@@ -274,7 +276,7 @@ fn publish_graph(name: &str, (g, id_to_ni, ni_to_id): DiGraphParts, directed: bo
             nc,
             ec,
             CachedGraph::Undirected {
-                graph: Arc::new(g),
+                valid_path_weights, graph: Arc::new(g),
                 id_to_ni: Arc::new(id_to_ni),
                 ni_to_id: Arc::new(ni_to_id),
                 node_count: nc,
@@ -1100,6 +1102,7 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(distance::single());
     reg!(routes::multi());
     reg!(routes::od());
+    reg!(routes::radius());
     reg!(source::table("petgraph_jaccard", source::Task::Jaccard));
     reg!(source::table("petgraph_adamic_adar", source::Task::Adamic));
     edge_lists::register(reg)?;

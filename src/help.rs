@@ -146,6 +146,30 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
+                "multi_source_dijkstra",
+                ", sources",
+                format!(", [{a},{b}]"),
+                "node, nearest_source, distance",
+                1,
+                "Nearest original source on either graph direction.",
+            ),
+            (
+                "od_distances",
+                ", origins, destinations",
+                format!(", [{a}], [{b}]"),
+                "request_id, origin, destination, distance",
+                0,
+                "Paired trips with original IDs.",
+            ),
+            (
+                "within_distance",
+                ", source, radius",
+                format!(", {a}, 2.0"),
+                "node, distance",
+                1,
+                "Nodes within an inclusive finite nonnegative cost.",
+            ),
+            (
                 "dijkstra",
                 ", source",
                 format!(", {a}"),
@@ -258,14 +282,22 @@ fn entries() -> Vec<Row> {
         "SELECT * FROM petgraph_pending_graphs();".into(),
     );
     add("distance","table","graph, source, target","distance","Stop when the target settles. Directed, finite nonnegative weights. Unreachable returns infinity.","SELECT * FROM petgraph_distance('[(1,2,3),(2,3,4)]',1,3);".into());
-    add("multi_source_dijkstra","table","graph, sources","node, nearest_source, distance","Nearest directed source, smallest ID on ties. Unreachable nodes have NULL source and infinite distance.","SELECT * FROM petgraph_multi_source_dijkstra('[(1,3,2),(2,3,1)]',[1,2]);".into());
+    add("multi_source_dijkstra","table","graph, sources","node, nearest_source, distance","Nearest source, smallest ID on ties. Unreachable nodes have NULL source and infinite distance.","SELECT * FROM petgraph_multi_source_dijkstra('[(1,3,2),(2,3,1)]',[1,2]);".into());
     add(
         "od_distances",
         "table",
         "graph, origins, destinations",
         "request_id, origin, destination, distance",
-        "Pair directed requests by position. Request IDs start at one.",
+        "Pair requests by position. Request IDs start at one.",
         "SELECT * FROM petgraph_od_distances('[(1,2,3),(2,3,4)]',[1,2],[3,3]);".into(),
+    );
+    add(
+        "within_distance",
+        "table",
+        "graph, source, radius",
+        "node, distance",
+        "Reachable nodes up to and including the cost limit.",
+        "SELECT * FROM petgraph_within_distance('[(1,2,3)]',1,3);".into(),
     );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows

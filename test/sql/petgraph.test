@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-80	80
+87	87
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1149,3 +1149,125 @@ statement error
 SELECT * FROM petgraph_od_distances('[(1,2)]',NULL,[2])
 ----
 NULL
+
+query IR
+FROM petgraph_within_distance('[(1,2,0),(2,3,2),(1,4,3)]',1,2) ORDER BY node
+----
+1	0
+2	0
+3	2
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',1,'inf'::DOUBLE)
+----
+finite nonnegative
+
+query I
+SELECT petgraph_cache_varchar([{src:'1',dst:'杭州',weight:2},{src:'001',dst:'杭州',weight:2},{src:'x',dst:'x',weight:0}],'r14',0)
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_multi_source_dijkstra_varchar('@r14',['1','001']),recursive:=true)) WHERE (node='杭州' AND nearest_source='001') OR (node='x' AND nearest_source IS NULL AND isinf(distance))
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_od_distances_varchar('@r14',['杭州','001','x'],['001','001','001']),recursive:=true)) WHERE (request_id=1 AND destination='001' AND distance=2) OR (request_id=2 AND distance=0) OR (request_id=3 AND isinf(distance))
+----
+3
+
+query I
+SELECT len(petgraph_within_distance_varchar('@r14','杭州',2))
+----
+3
+
+query I
+SELECT petgraph_cache_bigint([{src:9007199254740993::BIGINT,dst:0,weight:1},{src:9007199254740992::BIGINT,dst:0,weight:1}],'b14',1)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_multi_source_dijkstra_bigint('@b14',[9007199254740993,9007199254740992]),recursive:=true)) WHERE node=0 AND nearest_source=9007199254740992
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_od_distances_bigint('@b14',[9007199254740993],[0]),recursive:=true)) WHERE origin=9007199254740993 AND distance=1
+----
+1
+
+query I
+SELECT len(petgraph_within_distance_bigint('@b14',9007199254740993,0))
+----
+1
+
+statement error
+SELECT petgraph_od_distances_varchar('@r14',['1'],[NULL])
+----
+NULL
+
+statement error
+SELECT petgraph_multi_source_dijkstra_bigint('@r14',[1])
+----
+type mismatch
+
+query I
+SELECT petgraph_cache([{src:1,dst:2,weight:3},{src:2,dst:3,weight:1}],'u14',0)
+----
+2
+
+query IR
+SELECT nearest_source,distance FROM petgraph_multi_source_dijkstra('@u14',[3]) WHERE node=1
+----
+3	4
+
+query R
+SELECT distance FROM petgraph_od_distances('@u14',[3,2],[1,1]) ORDER BY request_id
+----
+4
+3
+
+query I
+SELECT count(*) FROM petgraph_within_distance('@u14',3,4)
+----
+3
+
+statement ok
+SELECT * FROM petgraph_drop_graph('r14')
+
+statement ok
+SELECT * FROM petgraph_drop_graph('b14')
+
+statement ok
+SELECT * FROM petgraph_drop_graph('u14')
+
+statement error
+FROM petgraph_within_distance(NULL,1,5)
+----
+NULL graph parameter
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',NULL,5)
+----
+NULL graph parameter
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',1,NULL)
+----
+NULL graph parameter
+
+query I
+SELECT count(*) FROM petgraph_within_distance('[(1,2,0),(2,3,1)]',1,0)
+----
+2
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',1,-1)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_od_distances('[(1,0),(0,3)]',[1,NULL,3],[1,2])
+----
+NULL node

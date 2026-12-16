@@ -259,3 +259,21 @@ with `UNION ALL`. Both arms sort by request ID and Python checks every distance
 against the ring formula after timing. These are end-to-end comparisons on an
 integer graph with shared endpoints. Fractional weights and unrelated pairs can
 require many more searches.
+
+## Radius queries
+
+`taskset -c 6 python benchmarks/radius.py EXTENSION` uses the same million-edge
+ring as the batched routes test. [Raw measurements](radius_samples.jsonl) cover
+one DuckDB 2.0.1 process with one thread, source zero and a cached INTEGER graph.
+Before timing, the script compares both ordered outputs with every expected
+node and cost. Timings include SQL aggregation of count and both column sums.
+Each radius has one warm-up pair (trial -1), then six alternating pairs.
+
+| Inclusive cost | Nodes returned | Dijkstra + filter ms | Bounded ms | Ratio of medians |
+|---:|---:|---:|---:|---:|
+| 30 | 77 | 7.010 | 0.466 | 15.03x |
+| 15,000 | 49,977 | 7.005 | 1.435 | 4.88x |
+| 200,000 | 500,000 | 8.194 | 10.466 | 0.78x |
+
+The bounded query stores its qualifying rows before output. The full scan won
+when all nodes qualified. The crossover depends on graph structure and costs.
