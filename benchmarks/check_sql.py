@@ -440,3 +440,27 @@ assert scalar10("select count(*) from petgraph_pending_graphs()") == 0
 print(
     "staged admission, retry failure, 4 writers, undirected multigraph and 4097 pending handles passed"
 )
+
+# Exercise all three output orders across multiple chunks including gaps.
+for mode in ("sorted", "slots", "sparse"):
+    order12 = {
+        "sorted": "i",
+        "slots": "(i//2)*4+(1-i%2)",
+        "sparse": "(i*10007)%999983",
+    }[mode]
+    assert (
+        scalar10(f"""select petgraph_cache(list({{src:k,dst:k,weight:0}} order by i),'order12',1)
+        from (select i,({order12})::int k from range(8194) t(i))""")
+        == 8194
+    )
+    result12 = con.execute(
+        "from petgraph_dijkstra('@order12',1)"
+        if mode != "sparse"
+        else "from petgraph_dijkstra('@order12',0)"
+    ).fetchall()
+    expected12 = con.execute(
+        f"select ({order12})::int k from range(8194) t(i) order by k"
+    ).fetchall()
+    start12 = 0 if mode == "sparse" else 1
+    assert result12 == [(k, 0 if k == start12 else float("inf")) for (k,) in expected12]
+print("ordered, gapped and sparse Dijkstra scans passed across chunks")

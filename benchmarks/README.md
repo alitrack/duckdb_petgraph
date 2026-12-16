@@ -193,3 +193,44 @@ These arms omit DuckDB, ID maps and SQL output, so compare only within this tabl
 CSR reduced resident memory in this experiment. Its sorted constructor rejects
 parallel edges, as exercised by the example test. Supporting arbitrary SQL input
 would also require ordering and duplicate handling. Keep CSR experimental.
+
+## Distance queries
+
+```sh
+taskset -c 6 python benchmarks/distance_runs.py OLD_EXTENSION NEW_EXTENSION
+DISTANCE_MODE=lean taskset -c 6 python benchmarks/distance_runs.py OLD_EXTENSION NEW_EXTENSION
+```
+
+[Full validation](distance_samples.jsonl) and [lean validation](distance_lean_samples.jsonl)
+compare `efae28c` with the vector-backed Dijkstra implementation. Each mode runs six
+alternating pairs per size in fresh Linux processes, DuckDB 2.0.1, one thread on
+logical CPU 6. The same directed ring with shortcuts and contiguous INTEGER IDs
+as the index experiment is built before timing. Results are medians. Both modes
+check row count, ID range and each distance against `3*(node//10)+2*(node%10)`.
+Full validation also checks `count(distinct node)` for uniqueness. Lean validation
+omits that aggregate. Query time includes SQL execution and checks. Peak is whole
+process RSS through that query, including graph construction and DuckDB buffers.
+
+| Edges | Validation | Old ms | New ms | Speedup | Old peak MiB | New peak MiB |
+|---:|---|---:|---:|---:|---:|---:|
+| 1,000,000 | Full | 46.72 | 24.25 | 1.93x | 133.12 | 129.54 |
+| 1,000,000 | Lean | 33.01 | 10.59 | 3.12x | 133.03 | 112.08 |
+| 10,000,000 | Full | 620.16 | 301.73 | 2.06x | 635.69 | 597.56 |
+| 10,000,000 | Lean | 442.59 | 100.75 | 4.39x | 594.42 | 421.02 |
+
+### One target on the new extension
+
+After the full-source query, compare pairs of queries on the same named graph.
+The pair order alternates. Source is zero, near target is 100, far target is
+`node_count - 1`. Full mode compares filtering all distances with a dedicated
+target query. Lean mode compares projecting `weight` from `petgraph_shortest_path`
+with the target query. The path function already stops early but also constructs
+a path. Each comparison has its own target timings. Near-target timings include
+substantial SQL overhead. No universal speedup is implied.
+
+| Edges | Target | Filter ms | Distance ms (full run) | Path ms | Distance ms (lean run) |
+|---:|---|---:|---:|---:|---:|
+| 1,000,000 | near | 7.381 | 0.474 | 0.321 | 0.302 |
+| 1,000,000 | far | 6.562 | 5.574 | 52.510 | 5.775 |
+| 10,000,000 | near | 67.046 | 0.830 | 0.703 | 0.928 |
+| 10,000,000 | far | 66.075 | 57.940 | 697.195 | 57.696 |

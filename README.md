@@ -331,6 +331,29 @@ are min-max scaled. The iteration limit can return an approximation. The existin
 betweenness convention counts ordered pairs on an undirected graph. Closeness
 uses outward distances and divides reachable-node closeness by `n - 1`.
 
+### Distance to one target
+
+```sql
+SELECT * FROM petgraph_distance('[(1,2,2),(2,3,3),(1,3,10)]', 1, 3);
+```
+
+This returns `distance = 5`. Use `petgraph_distance(graph, source, target)` for
+one directed distance with INTEGER IDs, accepting inline edges or a named graph.
+It stops when the target is settled and allocates score pages on demand. Use
+`petgraph_shortest_path` for the path itself, or `petgraph_dijkstra` for all
+nodes. Filtering the output of `petgraph_dijkstra` still computes all distances.
+
+Weights must be finite and nonnegative. Missing endpoints and NULL parameters
+raise errors. Unreachable targets return infinity. Overflow of a reachable
+minimum distance raises an error. A single-target lookup checks the requested
+distance only. With `petgraph_dijkstra`, the full distance array is computed
+before output and the table writes directly into DuckDB chunks. Sorted IDs
+and dense index slots avoid a result sort. Unordered sparse IDs need a sorted
+index vector. Use `ORDER BY` for guaranteed SQL ordering.
+
+See the [distance benchmarks](benchmarks/README.md#distance-queries) for near
+and far targets and the cost of validating unique node IDs.
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

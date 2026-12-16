@@ -8,32 +8,7 @@ pub(super) enum Task {
     Adamic,
 }
 
-pub(super) fn distances<T: petgraph::EdgeType>(
-    g: &petgraph::Graph<(), f64, T>,
-    start: NodeIndex,
-    rev: &Reverse,
-) -> Result<Vec<(i32, f64)>, String> {
-    let distances = algo::dijkstra(g, start, None, |edge| *edge.weight());
-    if distances.values().any(|d| !d.is_finite()) {
-        return Err("path cost overflow".into());
-    }
-    let mut rows: Vec<_> = rev
-        .0
-        .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            (
-                *id,
-                distances
-                    .get(&NodeIndex::new(i))
-                    .copied()
-                    .unwrap_or(f64::INFINITY),
-            )
-        })
-        .collect();
-    rows.sort_unstable_by_key(|r| r.0);
-    Ok(rows)
-}
+pub(super) use super::distance::rows as distances;
 
 impl Task {
     pub(super) fn value_name(self) -> &'static str {

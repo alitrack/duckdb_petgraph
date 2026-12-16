@@ -134,3 +134,34 @@ print(
     "nodes",
     sys.argv[2:] or ["including VARCHAR SCC and Dijkstra"],
 )
+
+# Each target is checked independently, including zero weights and disconnected nodes.
+if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
+    rng = random.Random(1612)
+    pairs = 0
+    for case in range(60):
+        n = rng.randrange(4, 23)
+        keys = (
+            list(range(n)) if case % 2 == 0 else rng.sample(range(-1000000, 1000000), n)
+        )
+        rng.shuffle(keys)
+        links = [(v, v, 0) for v in keys]
+        for _ in range(2 * n):
+            a, b = rng.sample(keys, 2)
+            links.extend([(a, b, rng.randrange(12)), (a, b, rng.randrange(12))])
+        graph = nx.MultiDiGraph()
+        graph.add_weighted_edges_from(links)
+        start = keys[0]
+        expected = nx.single_source_dijkstra_path_length(graph, start)
+        c.execute(f"from petgraph_build_graph('nx12','{links}',1)").fetchall()
+        rows = c.execute(f"from petgraph_dijkstra('@nx12',{start})").fetchall()
+        assert rows == [(v, expected.get(v, math.inf)) for v in sorted(keys)]
+        for v in keys:
+            result = c.execute(
+                f"from petgraph_distance('@nx12',{start},{v})"
+            ).fetchall()
+            assert result == [(expected.get(v, math.inf),)], (case, v, result)
+            pairs += 1
+    print(
+        "NetworkX directed multigraph full and target distances passed", pairs, "pairs"
+    )

@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-77	77
+78	78
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -994,3 +994,76 @@ SELECT node,distance FROM petgraph_dijkstra('@holes11',0) ORDER BY distance
 
 statement ok
 SELECT * FROM petgraph_drop_graph('holes11')
+
+statement error
+SELECT * FROM petgraph_shortest_path('[(0,1,2)]',NULL,1)
+----
+NULL graph parameter
+
+statement error
+SELECT * FROM petgraph_shortest_path('[(0,1,2)]',0,NULL)
+----
+NULL graph parameter
+
+statement error
+SELECT * FROM petgraph_shortest_path(NULL,0,1)
+----
+NULL graph parameter
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,10),(0,2,0),(2,1,2),(0,1,7)]',0,1)
+----
+2
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,2)]',1,0)
+----
+inf
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,2)]',0,0)
+----
+0
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,-1)]',0,1)
+----
+nonnegative
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,1)]',0,2)
+----
+not in graph
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,1)]',0,NULL)
+----
+NULL graph parameter
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,1e308),(1,2,1e308)]',0,2)
+----
+path cost overflow
+
+statement error
+SELECT * FROM petgraph_dijkstra('[(0,1,1e308),(1,2,1e308)]',0)
+----
+path cost overflow
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,1e308),(1,2,1e308),(0,3,1)]',0,3)
+----
+1
+
+query R
+SELECT distance FROM petgraph_dijkstra('[(0,1,1e308),(1,2,1e308),(0,2,7)]',0) WHERE node=2
+----
+7
+
+query IR
+SELECT * FROM petgraph_dijkstra('[(0,10,0),(10,2,2),(4,2,3)]',0)
+----
+0	0
+2	2
+4	inf
+10	0

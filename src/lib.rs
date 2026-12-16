@@ -24,6 +24,8 @@ use std::{
 
 #[path = "indexes.rs"]
 mod indexes;
+#[path = "distance.rs"]
+mod distance;
 use indexes::{Forward, Reverse};
 
 #[derive(Clone)]
@@ -414,9 +416,7 @@ fn build_petgraph_shortest_path() -> Result<TableFunctionBuilder, ExtensionError
             if bind.parameter_count() < 3 {
                 return Err(ExtensionError::new("petgraph_shortest_path: expected 3 params (graph, from, to)"));
             }
-            let graph_str = unsafe { bind.get_parameter_value(0) }.as_str_or("").to_string();
-            let from = unsafe { bind.get_parameter_value(1) }.as_i64_or(0) as i32;
-            let to = unsafe { bind.get_parameter_value(2) }.as_i64_or(0) as i32;
+            let (graph_str, from, to) = distance::pair(bind)?;
             let (g, id_to_ni, ni_to_id) = resolve_directed(&graph_str, true).map_err(|e| ExtensionError::new(e.to_string()))?;
 
             let (path, total_weight) = edge_lists::shortest(&g, &id_to_ni, &ni_to_id, from, to)
@@ -1094,7 +1094,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(build_petgraph_connected_components());
     reg!(build_petgraph_pagerank());
     reg!(source::table("petgraph_personalized_pagerank", source::Task::Personal));
-    reg!(source::table("petgraph_dijkstra", source::Task::Distance));
+    reg!(distance::table());
+    reg!(distance::single());
     reg!(source::table("petgraph_jaccard", source::Task::Jaccard));
     reg!(source::table("petgraph_adamic_adar", source::Task::Adamic));
     edge_lists::register(reg)?;

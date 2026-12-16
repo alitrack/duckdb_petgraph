@@ -257,6 +257,7 @@ fn entries() -> Vec<Row> {
         "Inspect unpublished process-wide graph builds.",
         "SELECT * FROM petgraph_pending_graphs();".into(),
     );
+    add("distance","table","graph, source, target","distance","Stop when the target settles. Directed, finite nonnegative weights. Unreachable returns infinity.","SELECT * FROM petgraph_distance('[(1,2,3),(2,3,4)]',1,3);".into());
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }
