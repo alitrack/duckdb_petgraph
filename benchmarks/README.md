@@ -234,3 +234,28 @@ substantial SQL overhead. No universal speedup is implied.
 | 1,000,000 | far | 6.562 | 5.574 | 52.510 | 5.775 |
 | 10,000,000 | near | 67.046 | 0.830 | 0.703 | 0.928 |
 | 10,000,000 | far | 66.075 | 57.940 | 697.195 | 57.696 |
+
+## Batched routes
+
+Run `taskset -c 6 python benchmarks/routes.py EXTENSION` with assertions enabled.
+[Samples](routes_samples.jsonl) include the extension hash and warm-up (trial -1).
+DuckDB 2.0.1 used one thread and one process with a cached 500,000-node directed
+ring and 1,000,000 edges (+1 costs 2, +10 costs 3, both modulo node count).
+Six measured pairs alternate query order per case. Times cover SQL planning,
+execution and fetching. Speedups divide the two medians. Construction is excluded.
+
+| Case | Individual functions in one SQL statement (ms) | Batch (ms) | Ratio |
+|---|---:|---:|---:|
+| nearest | 257.144 | 27.223 | 9.45x |
+| forward | 79.972 | 8.449 | 9.47x |
+| reverse | 81.516 | 10.338 | 7.89x |
+
+Nearest uses eight evenly spaced sources. The baseline groups eight single-source
+outputs with `arg_min` and `min`. This graph has no nearest-source ties. Both
+queries check row count, source and distance by formula in SQL. Forward uses 32
+trips from zero and reverse uses 32 trips to zero. The other endpoint starts at
+1 and advances by 15,625. Each baseline combines 32 `petgraph_distance` calls
+with `UNION ALL`. Both arms sort by request ID and Python checks every distance
+against the ring formula after timing. These are end-to-end comparisons on an
+integer graph with shared endpoints. Fractional weights and unrelated pairs can
+require many more searches.

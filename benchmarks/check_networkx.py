@@ -165,3 +165,41 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
     print(
         "NetworkX directed multigraph full and target distances passed", pairs, "pairs"
     )
+    nodes = requests = 0
+    for case in range(60):
+        keys = rng.sample(range(-50000, 50000), rng.randrange(5, 24))
+        links = [(v, v, 0) for v in keys]
+        weights = [0, 1, 3, 5] if case % 2 == 0 else [0, 0.1, 0.3, 1, 1e16]
+        for _ in range(2 * len(keys)):
+            a, b = rng.sample(keys[:-1], 2)
+            links.extend((a, b, rng.choice(weights)) for _ in range(2))
+        graph = nx.MultiDiGraph()
+        graph.add_weighted_edges_from(links)
+        c.execute(f"from petgraph_build_graph('nx13','{links}',1)").fetchall()
+        ref = dict(nx.all_pairs_dijkstra_path_length(graph))
+        seeds = keys[:4] + keys[:1]
+        actual = c.execute(
+            f"from petgraph_multi_source_dijkstra('@nx13',{seeds}) order by node"
+        ).fetchall()
+        expected_rows = []
+        for v in sorted(keys):
+            d, owner = min(
+                ((ref[u][v], u) for u in seeds if v in ref[u]), default=(math.inf, None)
+            )
+            expected_rows.append((v, owner, d))
+        assert actual == expected_rows, (case, actual, expected_rows)
+        nodes += len(keys)
+        for origins, goals in [
+            (keys, keys[:1] * len(keys)),
+            (keys[:1] * len(keys), keys),
+            (keys + keys, keys[::-1] * 2),
+        ]:
+            actual = c.execute(
+                f"from petgraph_od_distances('@nx13',{origins},{goals}) order by request_id"
+            ).fetchall()
+            assert actual == [
+                (i, u, v, ref[u].get(v, math.inf))
+                for i, (u, v) in enumerate(zip(origins, goals), 1)
+            ], case
+            requests += len(actual)
+    print("NetworkX nearest nodes and OD requests passed", nodes, requests)

@@ -464,3 +464,17 @@ for mode in ("sorted", "slots", "sparse"):
     start12 = 0 if mode == "sparse" else 1
     assert result12 == [(k, 0 if k == start12 else float("inf")) for (k,) in expected12]
 print("ordered, gapped and sparse Dijkstra scans passed across chunks")
+con.execute(
+    "select petgraph_cache(list({src:i::int,dst:i::int,weight:1} order by i),'route_chunks',1) from range(5001)t(i)"
+).fetchall()
+seeds = list(range(1, 5001, 3))
+assert con.execute(
+    f"from petgraph_multi_source_dijkstra('@route_chunks',{seeds}) order by node"
+).fetchall() == [
+    (i, i, 0.0) if i % 3 == 1 else (i, None, float("inf")) for i in range(5001)
+]
+origins = list(range(5001))
+assert con.execute(
+    f"from petgraph_od_distances('@route_chunks',{origins},{[0] * 5001}) order by request_id"
+).fetchall() == [(i + 1, i, 0, float("inf") if i else 0.0) for i in origins]
+print("5001 nearest-source validity bits and OD rows passed")

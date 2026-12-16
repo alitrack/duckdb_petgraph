@@ -258,6 +258,15 @@ fn entries() -> Vec<Row> {
         "SELECT * FROM petgraph_pending_graphs();".into(),
     );
     add("distance","table","graph, source, target","distance","Stop when the target settles. Directed, finite nonnegative weights. Unreachable returns infinity.","SELECT * FROM petgraph_distance('[(1,2,3),(2,3,4)]',1,3);".into());
+    add("multi_source_dijkstra","table","graph, sources","node, nearest_source, distance","Nearest directed source, smallest ID on ties. Unreachable nodes have NULL source and infinite distance.","SELECT * FROM petgraph_multi_source_dijkstra('[(1,3,2),(2,3,1)]',[1,2]);".into());
+    add(
+        "od_distances",
+        "table",
+        "graph, origins, destinations",
+        "request_id, origin, destination, distance",
+        "Pair directed requests by position. Request IDs start at one.",
+        "SELECT * FROM petgraph_od_distances('[(1,2,3),(2,3,4)]',[1,2],[3,3]);".into(),
+    );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }

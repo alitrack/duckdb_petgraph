@@ -26,6 +26,8 @@ use std::{
 mod indexes;
 #[path = "distance.rs"]
 mod distance;
+#[path = "routes.rs"]
+mod routes;
 use indexes::{Forward, Reverse};
 
 #[derive(Clone)]
@@ -1096,6 +1098,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(source::table("petgraph_personalized_pagerank", source::Task::Personal));
     reg!(distance::table());
     reg!(distance::single());
+    reg!(routes::multi());
+    reg!(routes::od());
     reg!(source::table("petgraph_jaccard", source::Task::Jaccard));
     reg!(source::table("petgraph_adamic_adar", source::Task::Adamic));
     edge_lists::register(reg)?;

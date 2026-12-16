@@ -354,6 +354,37 @@ index vector. Use `ORDER BY` for guaranteed SQL ordering.
 See the [distance benchmarks](benchmarks/README.md#distance-queries) for near
 and far targets and the cost of validating unique node IDs.
 
+### Nearest sources and paired trips
+
+```sql
+SELECT * FROM petgraph_build_graph('depots', '[(1,3,2),(2,3,2),(3,4,1)]', 1);
+SELECT * FROM petgraph_multi_source_dijkstra('@depots', [2,1]) ORDER BY node;
+SELECT * FROM petgraph_od_distances('@depots', [1,4,1], [4,1,4]) ORDER BY request_id;
+```
+
+Both table functions accept inline edges or a directed INTEGER graph with finite,
+nonnegative weights. All supplied IDs must exist. NULL arguments and NULL list
+entries raise errors. These two functions have no `_list` variant.
+
+* `petgraph_multi_source_dijkstra(graph, sources)` returns `node, nearest_source,
+  distance`. Supply at least one source. Duplicates are harmless. Equal distances
+  favor the smallest source ID, even at sources connected by zero-cost edges.
+  Node 4 above belongs to source 1 at distance 3. Unreachable nodes get NULL and
+  infinity. Distances follow edges from sources to nodes.
+* `petgraph_od_distances(graph, origins, destinations)` pairs equal-length lists by
+  position and returns `request_id, origin, destination, distance`. Order by the
+  one-based request ID to recover input order. The example returns distances 3,
+  infinity and 3. Duplicate trips survive and two empty lists yield no rows.
+
+For integer weights bounded by `floor(2^53 / max(1, node_count - 1))`, nearest
+sources share a priority queue. OD groups by destination when there are fewer
+unique destinations than origins, and by origin otherwise. Each search stops
+once all requested endpoints settle or the frontier empties. For other weights,
+OD stays forward to preserve DOUBLE addition order. Nearest-source searches then
+process sources in ascending ID order, skipping dominated arrivals to preserve
+rounded ties. This can take up to one search per distinct source. Overflow of a
+requested minimum distance raises an error.
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

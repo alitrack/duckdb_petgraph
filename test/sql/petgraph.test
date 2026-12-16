@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-78	78
+80	80
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1067,3 +1067,85 @@ SELECT * FROM petgraph_dijkstra('[(0,10,0),(10,2,2),(4,2,3)]',0)
 2	2
 4	inf
 10	0
+
+query III
+SELECT node,coalesce(nearest_source,999),distance FROM petgraph_multi_source_dijkstra('[(8,2,0),(2,8,0),(2,4,3),(8,4,3),(7,7,1)]',[8,2,8]) ORDER BY node
+----
+2	2	0
+4	2	3
+7	999	inf
+8	2	0
+
+query IIII
+SELECT * FROM petgraph_od_distances('[(1,2,3),(2,3,4),(1,3,10)]',[1,3,1,2,1],[3,1,3,2,2]) ORDER BY request_id
+----
+1	1	3	7
+2	3	1	inf
+3	1	3	7
+4	2	2	0
+5	1	2	3
+
+query I
+SELECT count(*) FROM petgraph_od_distances('[(1,2)]',[],[])
+----
+0
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2)]',[])
+----
+nonempty
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2)]',[1,NULL])
+----
+NULL
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2)]',[1,2],[2])
+----
+length mismatch
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2)]',[1],[3])
+----
+not in graph
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2,-1)]',[1])
+----
+nonnegative
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2,1e308),(2,3,1e308)]',[1],[3])
+----
+path cost overflow
+
+query R
+SELECT distance FROM petgraph_od_distances('[(1,2,1e308),(2,3,1e308),(1,4,3)]',[1],[4])
+----
+3
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2,1e308),(2,3,1e308)]',[1])
+----
+path cost overflow
+
+query I
+SELECT count(*) FROM petgraph_od_distances('[(1,2,1e16),(2,3,1),(3,4,1)]',[1,2,3],[4,4,4]) WHERE origin=1 AND distance=1e16
+----
+1
+
+query IR
+SELECT nearest_source,distance FROM petgraph_multi_source_dijkstra('[(1,3,1),(2,3,0),(3,4,1e16)]',[2,1]) WHERE node=4
+----
+1	1e16
+
+query I
+SELECT nearest_source FROM petgraph_multi_source_dijkstra('[(1,2,1e308),(2,3,1e308),(4,3,1)]',[1,4]) WHERE node=3
+----
+4
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2)]',NULL,[2])
+----
+NULL

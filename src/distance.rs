@@ -46,7 +46,7 @@ pub(super) fn rows<T: petgraph::EdgeType>(
 
 // Target queries often settle only a small neighborhood. Allocate scores lazily.
 const PAGE: usize = 512;
-struct Pages(Vec<Option<Box<[f64; PAGE]>>>);
+pub(super) struct Pages(Vec<Option<Box<[f64; PAGE]>>>);
 impl DistanceMap<NodeIndex, f64> for Pages {
     fn build(n: usize) -> Self {
         Self(vec![None; n.div_ceil(PAGE)])
