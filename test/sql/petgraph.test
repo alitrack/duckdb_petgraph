@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-93	93
+99	99
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1367,3 +1367,75 @@ statement error
 FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,-1)
 ----
 finite nonnegative
+
+query IIIIIII
+SELECT node,coalesce(nearest_source,-1),coalesce(nearest_distance,-1),coalesce(backup_source,-1),coalesce(backup_distance,-1),coverage_count,coalesce(failure_penalty,-1) FROM petgraph_service_coverage('[(1,4,2),(2,4,3),(3,4,3),(1,5,4),(9,9,0)]',[3,2,1,1],3) ORDER BY node
+----
+1	1	0	-1	-1	1	-1
+2	2	0	-1	-1	1	-1
+3	3	0	-1	-1	1	-1
+4	1	2	2	3	3	1
+5	-1	-1	-1	-1	0	-1
+9	-1	-1	-1	-1	0	-1
+
+query IIIIIR
+FROM petgraph_service_failure_impact('[(1,4,2),(2,4,3),(3,4,3),(1,5,4),(9,9,0)]',[3,2,1,1],3) ORDER BY source
+----
+1	2	1	1	1	1
+2	1	1	0	0	0
+3	1	1	0	0	0
+
+query IIIIIR
+FROM petgraph_service_failure_impact('[(1,2,0),(2,1,0),(2,3,1)]',[2,1],1) ORDER BY source
+----
+1	3	0	3	0	0
+2	0	0	0	0	0
+
+query IIIIIR
+FROM petgraph_service_failure_impact('[(2,1,1),(1,3,2)]',[1,2],3) ORDER BY source
+----
+1	2	0	2	2	2
+2	1	1	0	0	0
+
+query I
+SELECT petgraph_cache_varchar([{src:'001',dst:'杭州',weight:1},{src:'1',dst:'杭州',weight:2}],'s16',0)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_service_coverage_varchar('@s16',['1','001'],2),recursive:=true)) WHERE nearest_source='001' AND node='杭州' AND backup_source='1' AND failure_penalty=1
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_service_failure_impact_varchar('@s16',['1','001'],2),recursive:=true)) WHERE source='001' AND assigned_count=2 AND lost_count=1 AND total_extra_distance=1
+----
+1
+
+statement ok
+FROM petgraph_drop_graph('s16')
+
+statement error
+FROM petgraph_service_coverage('[(1,2)]',[],2)
+----
+nonempty
+
+statement error
+FROM petgraph_service_failure_impact('[(1,2)]',[1],-1)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_service_coverage('[(1,2)]',[1],NULL)
+----
+NULL
+
+statement error
+FROM petgraph_service_failure_impact('[(1,2)]',[NULL],0)
+----
+NULL
+
+statement error
+FROM petgraph_service_failure_impact('[(1,3,0),(1,4,0),(2,3,1e308),(2,4,1e308)]',[1,2],1e308)
+----
+total extra distance overflow

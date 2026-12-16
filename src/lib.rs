@@ -1103,6 +1103,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(routes::multi());
     reg!(routes::od());
     reg!(routes::radius());
+    reg!(routes::service::table(false));
+    reg!(routes::service::table(true));
     reg!(routes::ranked::table(false));
     reg!(routes::ranked::table(true));
     reg!(source::table("petgraph_jaccard", source::Task::Jaccard));

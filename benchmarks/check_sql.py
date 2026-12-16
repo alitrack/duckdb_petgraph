@@ -511,3 +511,27 @@ for i, group in rows:
             z["node"] != z["source"] and z["distance"] == 2 and z["rank"] == 2
         )
 print("5001 mixed K and radius rows passed")
+coverage = con.execute(
+    f"from petgraph_service_coverage('@route_chunks',{seeds},0) order by node"
+).fetchall()
+assert coverage == [
+    (i, i, 0.0, None, None, 1, None)
+    if i % 3 == 1
+    else (i, None, None, None, None, 0, None)
+    for i in range(5001)
+]
+rows = con.execute("""select i,petgraph_service_coverage_varchar('@batch14',s,2),petgraph_service_failure_impact_varchar('@batch14',s,2)
+from (select i,case i%3 when 0 then ['1'] when 1 then ['001'] else ['001','杭州长字符串节点'] end s from range(5001)t(i)) order by i""").fetchall()
+assert len(rows) == 5001
+for i, coverage_group, impact_group in rows:
+    assert len(coverage_group) == 3
+    for z in coverage_group:
+        count = int(z["node"] == "1") if i % 3 == 0 else (i % 3) * int(z["node"] != "1")
+        assert z["coverage_count"] == count
+        assert (z["nearest_source"] is None) == (count == 0)
+        assert (z["nearest_distance"] is None) == (count == 0)
+        assert (z["backup_source"] is None) == (count < 2)
+        assert (z["backup_distance"] is None) == (count < 2)
+        assert z["failure_penalty"] == (2 if count == 2 else None)
+    assert sum(z["lost_count"] for z in impact_group) == [1, 2, 0][i % 3]
+print("5001 integer service nodes and 5001 mixed typed service rows passed")

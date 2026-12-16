@@ -203,6 +203,7 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
             ], case
             requests += len(actual)
     print("NetworkX nearest nodes and OD requests passed", nodes, requests)
+    coverage_rows = outages = 0
     ranked_queries = ranked_rows = 0
     checked_nodes = checked_od = checked_radius = 0
     for case in range(60):
@@ -302,6 +303,48 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
                 (v, d) for v, d in ref[keys[0]].items() if d <= radius
             )
             checked_radius += 1
+            response = c.execute(
+                f"select petgraph_service_coverage_{suffix}('@typed14',?,?),petgraph_service_failure_impact_{suffix}('@typed14',?,?)",
+                [sources + sources[:1], radius, sources + sources[:1], radius],
+            ).fetchone()
+            assert response is not None
+            coverage, impact = response
+            assert len(coverage) == n and {z["node"] for z in coverage} == set(keys)
+            assert len(impact) == len(sources) and {z["source"] for z in impact} == set(
+                sources
+            )
+            assigned = {s: [] for s in sources}
+            for z in coverage:
+                v = z["node"]
+                choices = sorted(
+                    (ref[u][v], u)
+                    for u in sources
+                    if v in ref[u] and ref[u][v] <= radius
+                )
+                first, second = (choices + [(None, None)] * 2)[:2]
+                assert z["coverage_count"] == len(choices)
+                assert (z["nearest_distance"], z["nearest_source"]) == first
+                assert (z["backup_distance"], z["backup_source"]) == second
+                assert z["failure_penalty"] == (
+                    choices[1][0] - choices[0][0] if len(choices) > 1 else None
+                )
+                if choices:
+                    assigned[choices[0][1]].append((v, choices[0][0]))
+                coverage_rows += 1
+            for z in impact:
+                failed = z["source"]
+                after = nx.multi_source_dijkstra_path_length(
+                    graph, set(sources) - {failed}, cutoff=radius
+                )
+                extra = [after[v] - d for v, d in assigned[failed] if v in after]
+                assert z["assigned_count"] == len(assigned[failed])
+                assert z["lost_count"] == len(assigned[failed]) - len(extra)
+                assert z["reassigned_count"] == len(extra)
+                assert z["longer_count"] == sum(d > 0 for d in extra)
+                assert math.isclose(
+                    z["total_extra_distance"], math.fsum(extra), rel_tol=1e-14
+                )
+                outages += 1
     print(
         "NetworkX typed nearest, trips, radius queries passed",
         checked_nodes,
@@ -309,3 +352,6 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
         checked_radius,
     )
     print("NetworkX ranked source queries and rows", ranked_queries, ranked_rows)
+    print(
+        "NetworkX service nodes and individual outages passed", coverage_rows, outages
+    )

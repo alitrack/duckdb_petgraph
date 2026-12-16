@@ -454,6 +454,47 @@ additional candidates. The integer scan emits chunks after computing rankings.
 Typed functions also materialize list results. A SQL `LIMIT` does not bound the
 search. Use the radius argument for local coverage. See [measurements](benchmarks/README.md#ranked-sources).
 
+### Service coverage and individual outages
+
+```sql
+SELECT * FROM petgraph_build_graph('clinics', '[(2,1,1),(1,3,2),(4,4,0)]', 1);
+SELECT * FROM petgraph_service_coverage('@clinics', [1,2], 3) ORDER BY node;
+SELECT * FROM petgraph_service_failure_impact('@clinics', [1,2], 3) ORDER BY source;
+```
+
+Distances follow edges from centers to nodes. A service outage removes one
+center from the candidate list. Its node and incident edges remain available
+for routing. In this example, if center 1 closes, center 2 can still reach
+node 3 via node 1 at cost 3. Node 4 starts uncovered and stays outside all
+loss counts. Centers themselves count as demand nodes. Each node has unit
+weight and centers have unlimited capacity.
+
+Both functions take a nonempty list of existing IDs and a finite nonnegative
+inclusive radius. Duplicate IDs count once. Ties favor the smallest original
+ID. Use directed inline edges or directed or undirected named INTEGER graphs.
+For named BIGINT or VARCHAR graphs, append `_bigint` or `_varchar` to either
+name. The typed functions return lists, as in this example with `@stations`.
+
+```sql
+SELECT unnest(petgraph_service_coverage_varchar('@stations',['1','001'],2),
+              recursive := true);
+```
+
+* `petgraph_service_coverage` includes every node. `coverage_count` counts all
+  distinct centers within range. `nearest_source`, `nearest_distance`,
+  `backup_source` and `backup_distance` describe the first two. Missing choices
+  have NULL IDs and distances. `failure_penalty` equals backup cost minus primary
+  cost. It is NULL without a backup and zero for an equal-cost replacement.
+* `petgraph_service_failure_impact` includes every distinct center, even those
+  with no primary assignments. `assigned_count` equals `lost_count` plus
+  `reassigned_count`. `longer_count` counts reassignments with increased cost.
+  `total_extra_distance` sums the increases for reassigned nodes only. Always
+  inspect `lost_count` alongside that sum. Scenarios are independent.
+
+Coverage runs one bounded search per center, retaining counts and the best two
+choices per node. The outage summary reuses the top-two search. See the
+[million-edge check](benchmarks/README.md#service-coverage).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

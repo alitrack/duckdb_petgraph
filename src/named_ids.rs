@@ -1,4 +1,5 @@
 //! One registry read pins both graph and dictionary until all strings have been copied.
+use super::super::routes::service;
 use super::super::{
     community, edge_lists, grouped, pagerank, source, CachedGraph, StoredGraph, GRAPH_REGISTRY,
     PATH_WEIGHT_ERROR,
@@ -50,6 +51,8 @@ impl Dictionary {
 }
 const MULTI: u8 = 8;
 const OD: u8 = 9;
+const COVER: u8 = 13;
+const IMPACT: u8 = 14;
 const TOP: u8 = 11;
 const BOUNDED_TOP: u8 = 12;
 const WITHIN: u8 = 10;
@@ -86,6 +89,20 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
+    let service_fn = |name, impact| {
+        builder(name)
+            .param_logical(LogicalType::list(id))
+            .param(Double)
+            .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                &service::columns(impact, id),
+            )))
+    };
+    unsafe {
+        reg.register_scalar(service_fn("service_coverage", false).function(read::<TEXT, COVER>))?;
+        reg.register_scalar(
+            service_fn("service_failure_impact", true).function(read::<TEXT, IMPACT>),
+        )?;
+    }
     unsafe {
         reg.register_scalar(
             ranked("k_nearest_sources")
@@ -201,7 +218,7 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
         }
         graphs.push(snapshot::<TEXT>(args[0].read_str(row))?);
     }
-    if matches!(OP, MULTI | OD | WITHIN | TOP | BOUNDED_TOP) {
+    if matches!(OP, MULTI | OD | WITHIN | TOP | BOUNDED_TOP | COVER | IMPACT) {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
     }
     let mut triples = Vec::new();
@@ -313,6 +330,8 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     graphs: &[StoredGraph],
     args: &[VectorReader],
 ) -> Result<(), String> {
+    let mut reports = Vec::new();
+    let mut total = 0usize;
     let mut results = Vec::new();
     for (row, item) in graphs.iter().enumerate() {
         let start = results.len();
@@ -341,6 +360,18 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
+        if matches!(OP, COVER | IMPACT) {
+            let report = graph
+                .service(list(1)?, args[2].read_f64(row), OP == IMPACT)
+                .map_err(|e| e.to_string())?;
+            let end = total
+                .checked_add(report.len())
+                .ok_or("service output too large")?;
+            entry(output, row, total, end);
+            reports.push((dict, total, report));
+            total = end;
+            continue;
+        }
         match OP {
             TOP | BOUNDED_TOP => {
                 let radius = (OP == BOUNDED_TOP).then(|| args[3].read_f64(row));
@@ -385,6 +416,18 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             _ => unreachable!(),
         }
         entry(output, row, start, results.len());
+    }
+    if matches!(OP, COVER | IMPACT) {
+        let child = resize(output, total)?;
+        let cols: Vec<_> = (0..service::columns(OP == IMPACT, TypeId::Integer).len())
+            .map(|i| duckdb_struct_vector_get_child(child, i as _))
+            .collect();
+        for (dict, offset, mut report) in reports {
+            report.write(&cols, offset, report.len(), |v, i, id| {
+                dict.key(id).write(v, i)
+            });
+        }
+        return Ok(());
     }
     let child = resize(output, results.len())?;
     if results.is_empty() {

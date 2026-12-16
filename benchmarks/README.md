@@ -301,3 +301,21 @@ including Python, the graph, DuckDB and query state. The radius case returns
 fewer rows, so its latency measures a different request. Results apply to
 INTEGER IDs on this graph. The search uses a shared queue for exact integer
 costs. Rounded costs may require one traversal per distinct source.
+
+## Service coverage
+
+`python benchmarks/check_service.py EXTENSION` checks all 500,000 nodes and
+eight individual outages per radius on the million-edge directed ring. Centers
+are spaced 62,500 nodes apart. Moving to the previous center adds 6,250 shortcuts
+at cost 3 each. The script checks each coverage field against the ring formula
+and every outage summary against the expected counts. DuckDB 1.5.6 and 2.0.1
+produced the following results. Each outage affects one center independently.
+
+| Radius | Covered before outage | Assigned to one center | Lost | Reassigned |
+|---:|---:|---:|---:|---:|
+| 30 | 616 | 77 | 77 | 0 |
+| 25,000 | 500,000 | 62,500 | 41,690 | 20,810 |
+| 200,000 | 500,000 | 62,500 | 0 | 62,500 |
+
+`check_networkx.py` also recomputes distances with one source disabled at a time
+on randomized directed and undirected multigraphs, preserving transit nodes.

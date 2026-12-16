@@ -384,3 +384,5 @@ pub(super) fn radius() -> Result<TableFunctionBuilder, ExtensionError> {
 
 #[path = "ranked.rs"]
 pub(super) mod ranked;
+#[path = "service.rs"]
+pub(super) mod service;

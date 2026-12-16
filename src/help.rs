@@ -146,7 +146,9 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
-                "k_nearest_sources",
+                "service_coverage",", sources, radius",format!(", [{a},{b}], 2"),"node, nearest_source, nearest_distance, backup_source, backup_distance, coverage_count, failure_penalty",0,"All nodes with distinct in-radius service counts and two closest sources."),
+            ("service_failure_impact",", sources, radius",format!(", [{a},{b}], 2"),"source, assigned_count, lost_count, reassigned_count, longer_count, total_extra_distance",0,"Disable each service with routes open."),
+            ("k_nearest_sources",
                 ", sources, k",
                 format!(", [{a},{b}], 2"),
                 "node, rank, source, distance",
@@ -330,6 +332,15 @@ fn entries() -> Vec<Row> {
         "node, rank, source, distance",
         "Rank distinct sources up to the inclusive cost limit.",
         "SELECT * FROM petgraph_k_nearest_sources_within('[(1,3,2),(2,3,1)]',[1,2],2,1);".into(),
+    );
+    add("service_coverage","table","graph, sources, radius","node, nearest_source, nearest_distance, backup_source, backup_distance, coverage_count, failure_penalty","All nodes with distinct in-radius service counts and two closest sources.","SELECT * FROM petgraph_service_coverage('[(1,3,1),(2,3,2)]',[1,2],2);".into());
+    add(
+        "service_failure_impact",
+        "table",
+        "graph, sources, radius",
+        "source, assigned_count, lost_count, reassigned_count, longer_count, total_extra_distance",
+        "Disable one service at a time while keeping all routes open.",
+        "SELECT * FROM petgraph_service_failure_impact('[(1,3,1),(2,3,2)]',[1,2],2);".into(),
     );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
