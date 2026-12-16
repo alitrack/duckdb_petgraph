@@ -1,4 +1,5 @@
 use super::source::Task;
+use super::topology::Method;
 use super::{build_digraph, pagerank, DiGraph, HashMap, NodeIndex};
 use libduckdb_sys::*;
 use quack_rs::prelude::*;
@@ -45,6 +46,7 @@ enum Algorithm {
     Source(Task),
     Rank,
     Path,
+    Topology(Method),
     Scc,
     Louvain,
 }
@@ -105,6 +107,16 @@ pub(super) fn register(reg: &impl Registrar) -> Result<(), ExtensionError> {
                 .function(louvain),
         )?;
         reg.register_scalar(
+            function("petgraph_label_propagation_list")
+                .returns_logical(output(("node", Integer), ("community_id", Integer)))
+                .function(propagate),
+        )?;
+        reg.register_scalar(
+            function("petgraph_k_core_list")
+                .returns_logical(output(("node", Integer), ("core_number", Integer)))
+                .function(core_numbers),
+        )?;
+        reg.register_scalar(
             function("petgraph_scc_list")
                 .returns_logical(output(("node", Integer), ("scc_id", Integer)))
                 .function(scc),
@@ -143,6 +155,8 @@ macro_rules! callback {
     };
 }
 callback!(louvain, Algorithm::Louvain);
+callback!(propagate, Algorithm::Topology(Method::Propagation));
+callback!(core_numbers, Algorithm::Topology(Method::Core));
 callback!(scc, Algorithm::Scc);
 callback!(dijkstra, Algorithm::Source(Task::Distance));
 callback!(jaccard, Algorithm::Source(Task::Jaccard));
@@ -161,7 +175,7 @@ unsafe fn evaluate(
     let entries = duckdb_vector_get_data(lists).cast::<duckdb_list_entry>();
     let valid = VectorReader::new(input, 0);
     let count = match kind {
-        Algorithm::Scc | Algorithm::Louvain => 0,
+        Algorithm::Topology(_) | Algorithm::Scc | Algorithm::Louvain => 0,
         Algorithm::Rank | Algorithm::Path => 2,
         Algorithm::Source(Task::Personal) => 3,
         Algorithm::Source(_) => 1,
@@ -215,6 +229,10 @@ unsafe fn evaluate(
                 labels.extend(super::community::communities(&graph, &rev)?);
                 labels.len()
             }
+            Algorithm::Topology(method) => {
+                labels.extend(method.run(&graph, &rev)?);
+                labels.len()
+            }
             Algorithm::Scc => {
                 labels.extend(components(&graph, &rev));
                 labels.len()
@@ -264,7 +282,9 @@ unsafe fn evaluate(
     let first = duckdb_struct_vector_get_child(child, 0);
     let second = duckdb_struct_vector_get_child(child, 1);
     match kind {
-        Algorithm::Louvain | Algorithm::Scc => write_pairs(first, second, labels),
+        Algorithm::Topology(_) | Algorithm::Louvain | Algorithm::Scc => {
+            write_pairs(first, second, labels)
+        }
         Algorithm::Source(_) | Algorithm::Rank => write_pairs(first, second, ranks),
         Algorithm::Path => {
             let weights = duckdb_vector_get_data(second).cast::<f64>();

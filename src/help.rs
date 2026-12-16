@@ -1,0 +1,127 @@
+use super::*;
+
+const COLUMNS: [&str; 6] = [
+    "function_name",
+    "function_type",
+    "arguments",
+    "result_columns",
+    "description",
+    "example_sql",
+];
+type Row = [String; 6];
+
+fn entries() -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut add =
+        |name: &str, kind: &str, args: &str, columns: &str, description: &str, example: String| {
+            rows.push([
+                format!("petgraph_{name}"),
+                kind.into(),
+                args.into(),
+                columns.into(),
+                description.into(),
+                example,
+            ]);
+        };
+    for (name, args, columns, description, values) in [
+        (
+            "help",
+            "",
+            "function_name, function_type, arguments, result_columns, description, example_sql",
+            "List SQL interfaces and standalone examples.",
+            "",
+        ),
+        (
+            "list_graphs",
+            "",
+            "name, nodes, edges, directed",
+            "List process-local cached graphs.",
+            "",
+        ),
+        (
+            "build_graph",
+            "name, inline_edges, directed",
+            "name, nodes, edges, directed",
+            "Store or replace a graph. Pass 1 for directed or 0 for undirected.",
+            "'demo_inline', '[(1,2,1)]', 1",
+        ),
+        (
+            "build_graph_list",
+            "name, edge_count, sources, targets, weights, directed",
+            "name, nodes, edges, directed",
+            "Store or replace a graph using three equal-length lists. Use 1 for directed.",
+            "'demo_lists', 2, [1,2], [2,3], [2,3], 1",
+        ),
+        (
+            "drop_graph",
+            "name",
+            "name, dropped",
+            "Remove a cached graph by name without the @ prefix.",
+            "'demo_drop'",
+        ),
+    ] {
+        add(
+            name,
+            "table",
+            args,
+            columns,
+            description,
+            format!("SELECT * FROM petgraph_{name}({values});"),
+        );
+    }
+    let graph = "'[(1,2,1),(2,3,2),(3,4,1)]'";
+    let edges = "list({src:a,dst:b,weight:w} ORDER BY a,b)";
+    let source = "(VALUES (1,2,1),(2,3,2),(3,4,1)) t(a,b,w)";
+    for (name,args,params,columns,description,grouped) in [
+ ("pagerank",", alpha, iterations",", 0.85, 50","node, score","Directed weighted PageRank with uniform restarts.",true),
+ ("personalized_pagerank",", seed, alpha, iterations",", 1, 0.85, 50","node, score","Directed weighted PageRank with restarts at one seed.",true),
+ ("dijkstra",", source",", 1","node, distance","Directed distances from source. Requires finite nonnegative weights.",true),
+ ("shortest_path",", source, target",", 1, 3","path, weight","Directed minimum-cost path. Use finite nonnegative weights. Unreachable returns [] and infinity.",true),
+ ("scc","","","node, scc_id","Find strongly connected components of a directed graph.",true),
+ ("louvain","","","node, community_id","Weighted Louvain on an undirected projection of directed input.",true),
+ ("k_core","","","node, core_number","Largest k-core containing each node. Use core_number >= k. Simple undirected projection.",true),
+ ("label_propagation","","","node, community_id","Deterministic unweighted community detection on a simple undirected projection. IDs are member minima.",true),
+ ("jaccard",", source",", 1","node, score","Score unlinked two-hop candidates by undirected neighborhood overlap.",true),
+ ("adamic_adar",", source",", 1","node, score","Score two-hop candidates by inverse log degree of shared neighbors.",true),
+ ("edges","","","src, dst, weight","List edges and weights.",false),
+ ("neighbors",", node",", 1","neighbor, weight","List outgoing neighbors on a directed graph.",false),
+ ("connected_components","","","node, component_id","Connected components of an undirected graph.",false),
+ ("mst","","","src, dst, weight","Minimum spanning forest on an undirected graph.",false),
+ ("betweenness_centrality","","","node, score","Unnormalized undirected betweenness using hop counts.",false),
+ ("closeness_centrality","","","node, centrality","Closeness using outgoing hop distances.",false),
+ ("eigenvector_centrality",", iterations, tolerance",", 100, 1e-6","node, centrality","Iterate eigenvector centrality on a directed graph.",false),
+ ("triangles","","","node, triangle_count","Count incident triangles per node on a simple undirected projection.",false),
+ ("clustering","","","node, clustering_coefficient","Fraction of neighbor pairs connected in the simple undirected projection.",false),
+ ("toposort","","","position, node","Topological order of a directed acyclic graph.",false),
+ ("is_cyclic","","","is_cyclic","Test for a directed cycle.",false),
+ ]{
+    add(name,"table",&format!("graph{args}"),columns,description,format!("SELECT * FROM petgraph_{name}({graph}{params});"));
+    if grouped {
+        add(&format!("{name}_list"),"scalar",&format!("edges{args}"),columns,description,format!("SELECT unnest(petgraph_{name}_list({edges}{params}), recursive := true) FROM {source};"));
+    }
+ }
+    rows.sort_by(|a, b| a[0].cmp(&b[0]));
+    rows
+}
+
+pub(super) fn table() -> Result<TableFunctionBuilder, ExtensionError> {
+    TableFunctionBuilder::new("petgraph_help")
+        .with_state::<Vec<Row>, _>(|bind| {
+            for name in COLUMNS {
+                bind.add_result_column(name, TypeId::Varchar);
+            }
+            Ok(entries())
+        })
+        .scan(|rows, chunk| {
+            let raw = chunk.as_raw();
+            let n = rows.len().min(2048);
+            for col in 0..COLUMNS.len() {
+                let values: Vec<_> = rows[..n].iter().map(|row| row[col].clone()).collect();
+                unsafe { write_varchar_col(raw, col, &values, n) };
+            }
+            rows.drain(..n);
+            unsafe { duckdb_data_chunk_set_size(raw, n as idx_t) };
+            Ok(())
+        })
+        .build()
+}

@@ -69,7 +69,7 @@ SELECT * FROM petgraph_build_graph(
 
 ### Grouped graph algorithms
 
-Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all eight
+Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all ten
 scalar functions. Each returns a list of records. An empty or NULL list returns
 `[]`, so `unnest` emits no rows for that group. NULL edge records or fields are errors.
 
@@ -79,6 +79,8 @@ scalar functions. Each returns a list of records. An empty or NULL list returns
 | `petgraph_dijkstra_list(edges, source)` | `node, distance` | Directed, weighted |
 | `petgraph_jaccard_list(edges, source)` | `node, score` | Undirected neighbor overlap |
 | `petgraph_adamic_adar_list(edges, source)` | `node, score` | Undirected, degree-discounted overlap |
+| `petgraph_k_core_list(edges)` | `node, core_number` | Simple undirected projection |
+| `petgraph_label_propagation_list(edges)` | `node, community_id` | Unweighted label propagation |
 | `petgraph_pagerank_list(edges, alpha, iterations)` | `node, score` | Directed, weighted |
 | `petgraph_shortest_path_list(edges, source, target)` | `path, weight` | Directed, one record per nonempty graph |
 | `petgraph_scc_list(edges)` | `node, scc_id` | Directed connectivity, ignores weights |
@@ -145,6 +147,43 @@ FROM (VALUES ('A',1,1,2,2),('A',1,2,3,3),('B',7,7,8,9)) e(network,origin,a,b,w)
 GROUP BY network, origin;
 ```
 
+## Discover functions and analyze network structure
+
+`petgraph_help()` returns one row per function, including itself. Join it to
+`duckdb_functions()` for argument types. The stable C API used by this extension
+does not populate DuckDB's built-in description and example fields. The help table
+provides these separately. Examples for building and dropping graphs change the
+process-local registry. Run those in an isolated session.
+
+```sql
+SELECT h.function_name, h.arguments, f.parameter_types, h.result_columns,
+       h.description, h.example_sql
+FROM petgraph_help() h
+JOIN duckdb_functions() f USING (function_name, function_type)
+WHERE h.function_name = 'petgraph_k_core';
+
+SELECT * FROM petgraph_k_core('[(1,2),(2,3),(3,1),(3,4)]')
+WHERE core_number >= 2 ORDER BY node;
+
+SELECT network, unnest(petgraph_label_propagation_list(
+    list({src:a, dst:b, weight:1})), recursive := true)
+FROM (VALUES ('A',1,2),('A',2,3),('A',1,3),('B',4,5)) edges(network,a,b)
+GROUP BY network;
+```
+
+K-core decomposition returns the largest k for which a vertex belongs to the
+k-core. Filter `core_number >= k` to extract its members. Label propagation uses
+asynchronous updates in ascending degree and node ID order. On a tie it keeps
+the current label if possible, otherwise it chooses the lowest winning label.
+The final community ID is the smallest member ID. This is a heuristic partition.
+
+Both functions accept directed and undirected named graphs. They ignore weights,
+collapse parallel and reciprocal edges, and remove self-loops while preserving
+their vertices. The same projection is used for `petgraph_triangles` and
+`petgraph_clustering` on inline or directed cached input. Both now emit rows for
+all vertices, including zeros. The clustering coefficient is returned as DOUBLE
+(previously declared FLOAT).
+
 ## SQL API
 
 ### Data management
@@ -164,6 +203,10 @@ GROUP BY network, origin;
 |---|---|---|
 | `petgraph_shortest_path(graph, from, to)` | graph, from node, to node | (path VARCHAR, weight DOUBLE) |
 | `petgraph_connected_components(graph)` | graph | (node INT, component_id INT) |
+| `petgraph_k_core(graph)` | graph | (node INT, core_number INT) |
+| `petgraph_label_propagation(graph)` | graph | (node INT, community_id INT) |
+| `petgraph_triangles(graph)` | directed input | (node INT, triangle_count INT) |
+| `petgraph_clustering(graph)` | directed input | (node INT, clustering_coefficient DOUBLE) |
 | `petgraph_pagerank(graph, alpha, iterations)` | graph, damping factor, iterations | (node INT, score DOUBLE) |
 | `petgraph_betweenness_centrality(graph)` | graph (undirected) | (node INT, score DOUBLE) |
 | `petgraph_closeness_centrality(graph)` | graph | (node INT, centrality DOUBLE) |

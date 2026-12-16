@@ -496,3 +496,101 @@ query II
 SELECT count(*), countif(node<>i+2 OR score<>1) FROM (SELECT i, unnest(petgraph_jaccard_list([{src:i,dst:i+1,weight:1},{src:i+1,dst:i+2,weight:1}],i),recursive:=true) FROM (SELECT i::INT i FROM range(5000) t(i)))
 ----
 5000	0
+
+query II
+SELECT * FROM petgraph_k_core('[(10,20),(20,30),(30,10),(30,40),(10,20),(20,10),(50,50)]') ORDER BY node
+----
+10	2
+20	2
+30	2
+40	1
+50	0
+
+query II
+SELECT * FROM (SELECT unnest(petgraph_k_core_list(list({src:a,dst:b,weight:1})),recursive:=true) FROM (VALUES (1,2),(2,3),(3,1),(3,4)) e(a,b)) ORDER BY node
+----
+1	2
+2	2
+3	2
+4	1
+
+query II
+SELECT * FROM petgraph_label_propagation('[(1,2),(2,3),(1,3),(3,4),(4,5),(5,6),(6,4),(9,9)]') ORDER BY node
+----
+1	1
+2	1
+3	1
+4	4
+5	4
+6	4
+9	9
+
+query II
+SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,weight:1})),recursive:=true) FROM (VALUES (5,4),(4,6),(6,5),(-1,2),(2,-1),(4,4)) e(a,b)) ORDER BY node
+----
+-1	-1
+2	-1
+4	4
+5	4
+6	4
+
+query II
+SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
+----
+36	36
+
+query I
+SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
+----
+0
+
+query II
+SELECT * FROM petgraph_triangles('[(1,2),(2,3),(3,1),(1,2),(4,4)]') ORDER BY node
+----
+1	1
+2	1
+3	1
+4	0
+
+query IR
+SELECT * FROM petgraph_clustering('[(1,2),(2,3),(3,1),(1,2),(4,4)]') ORDER BY node
+----
+1	1
+2	1
+3	1
+4	0
+
+query I
+SELECT count(*) FROM petgraph_help() h LEFT JOIN duckdb_functions() f USING(function_name,function_type) WHERE f.function_name IS NULL OR h.description='' OR h.example_sql='' OR len(f.parameter_types)<>if(h.arguments='',0,len(string_split(h.arguments,',')))
+----
+0
+
+statement ok
+SELECT * FROM petgraph_build_graph('topology_u','[(1,2),(3,2),(3,1),(1,1)]',0)
+
+query II
+SELECT * FROM petgraph_k_core('@topology_u') ORDER BY node
+----
+1	2
+2	2
+3	2
+
+query II
+SELECT * FROM petgraph_label_propagation('@topology_u') ORDER BY node
+----
+1	1
+2	1
+3	1
+
+statement ok
+SELECT * FROM petgraph_drop_graph('topology_u')
+
+query II
+SELECT len(petgraph_k_core_list([])),len(petgraph_label_propagation_list(NULL))
+----
+0	0
+
+query II
+SELECT count(*), countif(node NOT IN (i,i+1) OR core_number<>1) FROM (SELECT i,unnest(petgraph_k_core_list([{src:i,dst:i+1,weight:1}]),recursive:=true) FROM (SELECT i::INT i FROM range(3000) t(i)))
+----
+6000	0
