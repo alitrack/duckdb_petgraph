@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-68	68
+72	72
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -860,3 +860,38 @@ type mismatch
 
 statement ok
 SELECT * FROM petgraph_drop_graph('cycle_scc')
+
+query I
+SELECT petgraph_cache([{src:1,dst:2,weight:3}], 'quota_i', 1)
+----
+1
+
+query I
+SELECT petgraph_cache_varchar([{src:'001',dst:'杭州',weight:3}], 'quota_v', 0)
+----
+1
+
+query I
+SELECT count(*) FROM petgraph_cache_stats() WHERE name LIKE 'quota_%' AND estimated_bytes>0 AND nodes=2 AND edges=1 AND ((id_type='VARCHAR' AND directed=0) OR (id_type='INTEGER' AND directed=1))
+----
+2
+
+statement error
+SELECT petgraph_set_cache_limit(1)
+----
+below current
+
+statement error
+SELECT petgraph_drop_prefix('')
+----
+nonempty
+
+query I
+SELECT petgraph_drop_prefix('quota_')
+----
+2
+
+query I
+SELECT petgraph_drop_prefix('quota_')
+----
+0

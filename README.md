@@ -152,6 +152,37 @@ Use matching typed readers. Integer-only readers cannot decode these names.
 SCC uses iterative Kosaraju traversal to support deep graphs. Component numbers
 can differ from earlier releases even for the same partition.
 
+### Managing a process-wide cache budget
+
+Run this example in a fresh process. It sets a 256 MiB estimated storage budget.
+
+```sql
+SELECT petgraph_set_cache_limit(256 * 1024 * 1024) AS previous_limit;
+SELECT petgraph_cache([{src:1,dst:2,weight:3}], 'job42_routes', 1);
+SELECT * FROM petgraph_cache_stats() ORDER BY estimated_bytes DESC;
+SELECT * FROM petgraph_cache_usage();
+SELECT petgraph_drop_prefix('job42_') AS dropped;
+SELECT * FROM petgraph_cache_usage();
+```
+
+`petgraph_cache_stats()` captures per-graph metadata at bind time. Reissue the
+query for fresh data. `petgraph_cache_usage()` reports totals even when empty.
+The limit defaults to zero (unlimited). `petgraph_set_cache_limit(0)` removes it.
+A positive limit below current usage fails. All named graph writers check the
+same budget under the registry write lock, crediting the old graph on replacement.
+A rejected replacement preserves the previous graph. No eviction occurs.
+
+Use a unique job prefix and include the separator. Prefix matching is literal,
+case-sensitive and rejects the empty string. Readers may retain removed snapshots.
+Changes apply process-wide per row, including across connections. A failed batch
+or transaction rollback does not undo earlier changes.
+
+The estimate includes graph vector capacities, index entry capacities, dictionary
+buffers, graph names and selected fixed structures. It omits allocator overhead,
+registry buckets, hash table metadata, outstanding snapshots, SQL data, scratch
+space and in-flight builds. Admission happens after construction. Allow extra
+memory for peak RSS. See [the million-edge run](benchmarks/README.md#million-edge-cache).
+
 ### Explicit dictionaries for integer-only algorithms
 
 For algorithms without a typed reader, encode each graph once. The returned `nodes` list is

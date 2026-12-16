@@ -203,6 +203,31 @@ fn entries() -> Vec<Row> {
             ),
         );
     }
+    add(
+        "cache_stats",
+        "table",
+        "",
+        "name, nodes, edges, directed, id_type, estimated_bytes",
+        "Per-graph estimated storage at bind time.",
+        "SELECT * FROM petgraph_cache_stats();".into(),
+    );
+    add(
+        "cache_usage",
+        "table",
+        "",
+        "graph_count, estimated_bytes, limit_bytes",
+        "Process registry totals. Zero limit means unlimited.",
+        "SELECT * FROM petgraph_cache_usage();".into(),
+    );
+    add("set_cache_limit","scalar","bytes","previous_limit","Set the process-wide estimated byte budget. Zero disables it.","SELECT petgraph_set_cache_limit(limit_bytes) AS previous_limit FROM petgraph_cache_usage();".into());
+    add(
+        "drop_prefix",
+        "scalar",
+        "prefix",
+        "dropped",
+        "Drop names with a nonempty literal prefix.",
+        "SELECT petgraph_drop_prefix('__demo_cleanup_') AS dropped;".into(),
+    );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }

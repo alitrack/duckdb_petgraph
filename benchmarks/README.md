@@ -87,3 +87,30 @@ eigenvector scores with the extension's scaling. Weighted Louvain sums reciproca
 weights. NetworkX evaluates both partitions at resolution 1. The extension scored
 higher on 4 graphs, tied within 1e-10 on 48 and scored lower on 8. Mean modularity
 difference was -0.000685. Equal quality does not imply identical partitions.
+
+## Million-edge cache
+
+```sh
+taskset -c 6 python benchmarks/million.py /absolute/path/to/petgraph_ext.duckdb_extension
+```
+
+Linux amd64, DuckDB 2.0.1, one thread, five fresh Python processes pinned to
+logical CPU 6. [Raw samples and binary SHA-256](million_samples.json). Each
+of 500,000 integer nodes points to offsets 1 and 10 modulo 500,000 with costs
+2 and 3. Each of six Dijkstra queries per process checks cardinality, unique IDs,
+range and every distance from zero against `3*(node//10)+2*(node%10)`.
+
+| Metric | Median |
+|---|---:|
+| SQL generation, list aggregation and cache insertion | 65.90 ms |
+| First Dijkstra including SQL validation | 53.27 ms |
+| Paired build plus first query | 118.69 ms |
+| Repeat including validation, 25 pooled queries | 47.71 ms |
+| Estimated registered bytes | 44,040,429 |
+| Whole-process peak RSS, Linux ru_maxrss | 204,692 KiB |
+
+Startup and extension loading are outside timing. The paired median uses each
+process's sum. The cache estimate excludes transient allocations. Peak RSS includes
+Python, DuckDB, query validation and temporary buffers. Removing the graph resets
+registry usage to zero in each run. RSS may remain elevated. These numbers describe
+this synthetic graph and binary only.

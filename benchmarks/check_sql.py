@@ -269,3 +269,74 @@ assert len(results) == 5001
 for i, pairs in results:
     assert pairs == [{"node": i, "distance": 0}, {"node": i + 1, "distance": i + 1}]
 print("typed cache ID roundtrip and 5001 named graphs passed")
+
+
+def usage():
+    current = con.execute("from petgraph_cache_usage()").fetchone()
+    totals = con.execute(
+        "select count(*),coalesce(sum(estimated_bytes),0) from petgraph_cache_stats()"
+    ).fetchone()
+    assert current is not None and current[:2] == totals
+    return current
+
+
+baseline = usage()
+assert baseline[2] == 0
+prefix = "限额-长名称_%" + ("业" * 80)
+small = "select petgraph_cache_bigint([{src:1::BIGINT,dst:2::BIGINT,weight:4}], ?, 1)"
+assert con.execute(small, [prefix + "0"]).fetchone() == (1,)
+assert con.execute(
+    "select name,id_type from petgraph_cache_stats() where starts_with(name,?)",
+    [prefix],
+).fetchall() == [(prefix + "0", "BIGINT")]
+cap = usage()[1]
+assert con.execute("select petgraph_set_cache_limit(?)", [cap]).fetchone() == (0,)
+assert con.execute(small, [prefix + "0"]).fetchone() == (1,)
+for sql, params, reason in [
+    (
+        "select petgraph_cache_varchar([{src:repeat('x',10000),dst:'y',weight:1}],?,1)",
+        [prefix + "0"],
+        "cache limit exceeded",
+    ),
+    ("from petgraph_build_graph('another','[(1,2)]',1)", [], "cache limit exceeded"),
+    ("select petgraph_set_cache_limit(?)", [cap - 1], "below current"),
+    ("select petgraph_set_cache_limit(-1)", [], "nonnegative"),
+    ("select petgraph_drop_prefix(NULL)", [], "NULL cache"),
+]:
+    try:
+        con.execute(sql, params).fetchall()
+    except duckdb.Error as err:
+        assert reason in str(err), err
+    else:
+        raise AssertionError(sql)
+    assert usage() == (baseline[0] + 1, cap, cap)
+assert con.execute(
+    "select unnest(petgraph_edges_bigint(?),recursive:=true)", ["@" + prefix + "0"]
+).fetchall() == [(1, 2, 4)]
+assert con.execute("select petgraph_drop_prefix(?)", [prefix]).fetchone() == (1,)
+barrier9 = Barrier(8)
+
+
+def compete(i):
+    db = con.cursor()
+    try:
+        barrier9.wait(timeout=15)
+        return db.execute(small, [prefix + str(i)]).fetchone() == (1,)
+    except duckdb.Error as err:
+        assert "cache limit exceeded" in str(err), err
+        return False
+    finally:
+        db.close()
+
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+    assert sum(executor.map(compete, range(8))) == 1
+assert usage() == (baseline[0] + 1, cap, cap)
+assert con.execute("select petgraph_drop_prefix(?)", [prefix]).fetchone() == (1,)
+assert con.execute("select petgraph_set_cache_limit(0)").fetchone() == (cap,)
+assert usage() == baseline
+assert con.execute("select petgraph_drop_prefix('wide_')").fetchone() == (5001,)
+assert usage()[0] == baseline[0] - 5001
+print(
+    "cache budget, replacement rollback, long names, 8 competing writers and 5001 drops passed"
+)

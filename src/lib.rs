@@ -43,6 +43,7 @@ enum CachedGraph {
 
 #[derive(Clone)]
 struct StoredGraph {
+    bytes: i64,
     graph: CachedGraph,
     dictionary: Option<Arc<typed_ids::Dictionary>>,
 }
@@ -56,8 +57,9 @@ impl StoredGraph {
     }
 }
 
-static GRAPH_REGISTRY: LazyLock<RwLock<HashMap<String, StoredGraph>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+#[path = "cache.rs"]
+mod cache;
+static GRAPH_REGISTRY: LazyLock<RwLock<cache::Registry>> = LazyLock::new(Default::default);
 
 // ═══════════════════════════════════════════════
 // Utilities
@@ -273,10 +275,12 @@ fn cache_with_ids(name: &str, edges: &[(i32,i32,f64)], directed: bool,
             },
         )
     };
+    let mut item = StoredGraph { graph: cached, dictionary, bytes: 0 };
+    item.bytes = item.estimate(name)?;
     let mut reg = GRAPH_REGISTRY
         .write()
         .map_err(|e| ExtensionError::new(e.to_string()))?;
-    let old = reg.insert(name.to_owned(), StoredGraph { graph: cached, dictionary });
+    let old = reg.insert(name.to_owned(), item)?;
     drop(reg);
     drop(old);
     Ok((nc, ec))
@@ -375,7 +379,9 @@ fn build_petgraph_drop_graph() -> Result<TableFunctionBuilder, ExtensionError> {
             }
             let name = unsafe { bind.get_parameter_value(0) }.as_str_or("").to_string();
             let mut reg = GRAPH_REGISTRY.write().map_err(|e| ExtensionError::new(e.to_string()))?;
-            let existed = reg.remove(&name).is_some();
+            let removed = reg.remove(&name);
+            drop(reg);
+            let existed = removed.is_some();
             bind.add_result_column("name", TypeId::Varchar);
             bind.add_result_column("dropped", TypeId::Integer);
             Ok(DropGraphState { name, existed, done: false })
@@ -1075,6 +1081,9 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(help::table());
     reg!(build_petgraph_build_graph());
     reg!(build_petgraph_list_graphs());
+    reg!(cache::stats());
+    reg!(cache::usage());
+    cache::register(reg)?;
     reg!(build_petgraph_drop_graph());
     reg!(build_petgraph_shortest_path());
     reg!(build_petgraph_connected_components());
