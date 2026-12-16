@@ -43,6 +43,17 @@ pub(super) fn components(g: &DiGraph<(), f64>, rev: &HashMap<NodeIndex, i32>) ->
 
 #[derive(Clone, Copy)]
 enum Algorithm {
+    Edges,
+    Neighbors,
+    Connected,
+    Mst,
+    Between,
+    Close,
+    Eigen,
+    Triangles,
+    Clustering,
+    Topo,
+    Cycle,
     Source(Task),
     Rank,
     Path,
@@ -66,6 +77,86 @@ pub(super) fn register(reg: &impl Registrar) -> Result<(), ExtensionError> {
     };
     use TypeId::{Double, Integer, Varchar};
     unsafe {
+        reg.register_scalar(
+            function("petgraph_edges_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("src", Integer), ("dst", Integer), ("weight", Double)],
+                )))
+                .function(edges),
+        )?;
+        reg.register_scalar(
+            function("petgraph_neighbors_list")
+                .param(Integer)
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("neighbor", Integer), ("weight", Double)],
+                )))
+                .function(neighbors),
+        )?;
+        reg.register_scalar(
+            function("petgraph_connected_components_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", Integer), ("component_id", Integer)],
+                )))
+                .function(connected_components),
+        )?;
+        reg.register_scalar(
+            function("petgraph_mst_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("src", Integer), ("dst", Integer), ("weight", Double)],
+                )))
+                .function(mst),
+        )?;
+        reg.register_scalar(
+            function("petgraph_betweenness_centrality_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", Integer), ("score", Double)],
+                )))
+                .function(betweenness_centrality),
+        )?;
+        reg.register_scalar(
+            function("petgraph_closeness_centrality_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", Integer), ("centrality", Double)],
+                )))
+                .function(closeness_centrality),
+        )?;
+        reg.register_scalar(
+            function("petgraph_eigenvector_centrality_list")
+                .param(Integer)
+                .param(Double)
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", Integer), ("centrality", Double)],
+                )))
+                .function(eigenvector_centrality),
+        )?;
+        reg.register_scalar(
+            function("petgraph_triangles_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", Integer), ("triangle_count", Integer)],
+                )))
+                .function(triangles),
+        )?;
+        reg.register_scalar(
+            function("petgraph_clustering_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("node", Integer), ("clustering_coefficient", Double)],
+                )))
+                .function(clustering),
+        )?;
+        reg.register_scalar(
+            function("petgraph_toposort_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("position", Integer), ("node", Integer)],
+                )))
+                .function(toposort),
+        )?;
+        reg.register_scalar(
+            function("petgraph_is_cyclic_list")
+                .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+                    &[("is_cyclic", Integer)],
+                )))
+                .function(is_cyclic),
+        )?;
         reg.register_scalar(
             function("petgraph_dijkstra_list")
                 .param(Integer)
@@ -157,6 +248,17 @@ macro_rules! callback {
 callback!(louvain, Algorithm::Louvain);
 callback!(propagate, Algorithm::Topology(Method::Propagation));
 callback!(core_numbers, Algorithm::Topology(Method::Core));
+callback!(edges, Algorithm::Edges);
+callback!(neighbors, Algorithm::Neighbors);
+callback!(connected_components, Algorithm::Connected);
+callback!(mst, Algorithm::Mst);
+callback!(betweenness_centrality, Algorithm::Between);
+callback!(closeness_centrality, Algorithm::Close);
+callback!(eigenvector_centrality, Algorithm::Eigen);
+callback!(triangles, Algorithm::Triangles);
+callback!(clustering, Algorithm::Clustering);
+callback!(toposort, Algorithm::Topo);
+callback!(is_cyclic, Algorithm::Cycle);
 callback!(scc, Algorithm::Scc);
 callback!(dijkstra, Algorithm::Source(Task::Distance));
 callback!(jaccard, Algorithm::Source(Task::Jaccard));
@@ -176,9 +278,10 @@ unsafe fn evaluate(
     let valid = VectorReader::new(input, 0);
     let count = match kind {
         Algorithm::Topology(_) | Algorithm::Scc | Algorithm::Louvain => 0,
-        Algorithm::Rank | Algorithm::Path => 2,
+        Algorithm::Eigen | Algorithm::Rank | Algorithm::Path => 2,
         Algorithm::Source(Task::Personal) => 3,
-        Algorithm::Source(_) => 1,
+        Algorithm::Neighbors | Algorithm::Source(_) => 1,
+        _ => 0,
     };
     let args: Vec<_> = (1..=count).map(|i| VectorReader::new(input, i)).collect();
     let len = duckdb_list_vector_get_size(lists) as usize;
@@ -188,6 +291,8 @@ unsafe fn evaluate(
     let (src, dst, weight) = (field(0), field(1), field(2));
     let mut labels = Vec::new();
     let mut ranks = Vec::new();
+    let mut triples = Vec::new();
+    let mut cycles = Vec::new();
     let mut paths = Vec::new();
     let mut total = 0;
     for row in 0..valid.row_count() {
@@ -211,57 +316,148 @@ unsafe fn evaluate(
                 edges.push((src.read_i32(i), dst.read_i32(i), weight.read_f64(i)));
             }
         }
-        let (graph, ids, rev) = build_digraph(&edges);
+        if edges.is_empty() {
+            let entries = duckdb_vector_get_data(output).cast::<duckdb_list_entry>();
+            *entries.add(row) = duckdb_list_entry {
+                offset: total as u64,
+                length: 0,
+            };
+            continue;
+        }
         let end = match kind {
-            Algorithm::Source(task) => {
-                let params = if task == Task::Personal {
-                    Some((args[1].read_f64(row), args[2].read_i32(row)))
-                } else {
-                    None
-                };
-                if task == Task::Distance && !super::valid_path_weights(&graph) {
-                    return Err(super::PATH_WEIGHT_ERROR.into());
-                }
-                ranks.extend(task.calculate(&graph, &ids, &rev, args[0].read_i32(row), params)?);
+            Algorithm::Edges => {
+                triples.extend(edges);
+                triples.len()
+            }
+            Algorithm::Connected => {
+                let (graph, _, rev) = super::build_undigraph(&edges);
+                labels.extend(
+                    super::grouped::connected_components(&graph, &rev)
+                        .map_err(|e| e.to_string())?,
+                );
+                labels.len()
+            }
+            Algorithm::Mst => {
+                let (graph, _, rev) = super::build_undigraph(&edges);
+                triples.extend(super::grouped::mst(&graph, &rev).map_err(|e| e.to_string())?);
+                triples.len()
+            }
+            Algorithm::Between => {
+                let (graph, _, rev) = super::build_undigraph(&edges);
+                ranks.extend(
+                    super::grouped::betweenness_centrality(&graph, &rev)
+                        .map_err(|e| e.to_string())?,
+                );
                 ranks.len()
             }
-            Algorithm::Louvain => {
-                labels.extend(super::community::communities(&graph, &rev)?);
-                labels.len()
-            }
-            Algorithm::Topology(method) => {
-                labels.extend(method.run(&graph, &rev)?);
-                labels.len()
-            }
-            Algorithm::Scc => {
-                labels.extend(components(&graph, &rev));
-                labels.len()
-            }
-            Algorithm::Rank => {
-                let (a, b) = (&args[0], &args[1]);
-                ranks.extend(pagerank::scores(
-                    &graph,
-                    &rev,
-                    a.read_f64(row),
-                    b.read_i32(row),
-                )?);
-                ranks.len()
-            }
-            Algorithm::Path => {
-                let (a, b) = (&args[0], &args[1]);
-                if !edges.is_empty() {
-                    if !super::valid_path_weights(&graph) {
-                        return Err(super::PATH_WEIGHT_ERROR.into());
+            _ => {
+                let (graph, ids, rev) = build_digraph(&edges);
+                match kind {
+                    Algorithm::Neighbors => {
+                        ranks.extend(
+                            super::grouped::neighbors(&graph, &rev, &ids, args[0].read_i32(row))
+                                .map_err(|e| e.to_string())?,
+                        );
+                        ranks.len()
                     }
-                    paths.push(shortest(
-                        &graph,
-                        &ids,
-                        &rev,
-                        a.read_i32(row),
-                        b.read_i32(row),
-                    )?);
+                    Algorithm::Close => {
+                        ranks.extend(
+                            super::grouped::closeness_centrality(&graph, &rev)
+                                .map_err(|e| e.to_string())?,
+                        );
+                        ranks.len()
+                    }
+                    Algorithm::Eigen => {
+                        ranks.extend(
+                            super::grouped::eigenvector_centrality(
+                                &graph,
+                                &rev,
+                                args[0].read_i32(row),
+                                args[1].read_f64(row),
+                            )
+                            .map_err(|e| e.to_string())?,
+                        );
+                        ranks.len()
+                    }
+                    Algorithm::Triangles => {
+                        labels.extend(
+                            super::grouped::triangles(&graph, &rev).map_err(|e| e.to_string())?,
+                        );
+                        labels.len()
+                    }
+                    Algorithm::Clustering => {
+                        ranks.extend(
+                            super::grouped::clustering(&graph, &rev).map_err(|e| e.to_string())?,
+                        );
+                        ranks.len()
+                    }
+                    Algorithm::Topo => {
+                        labels.extend(
+                            super::grouped::toposort(&graph, &rev).map_err(|e| e.to_string())?,
+                        );
+                        labels.len()
+                    }
+                    Algorithm::Cycle => {
+                        cycles.push(i32::from(petgraph::algo::is_cyclic_directed(&graph)));
+                        cycles.len()
+                    }
+                    Algorithm::Source(task) => {
+                        let params = if task == Task::Personal {
+                            Some((args[1].read_f64(row), args[2].read_i32(row)))
+                        } else {
+                            None
+                        };
+                        if task == Task::Distance && !super::valid_path_weights(&graph) {
+                            return Err(super::PATH_WEIGHT_ERROR.into());
+                        }
+                        ranks.extend(task.calculate(
+                            &graph,
+                            &ids,
+                            &rev,
+                            args[0].read_i32(row),
+                            params,
+                        )?);
+                        ranks.len()
+                    }
+                    Algorithm::Louvain => {
+                        labels.extend(super::community::communities(&graph, &rev)?);
+                        labels.len()
+                    }
+                    Algorithm::Topology(method) => {
+                        labels.extend(method.run(&graph, &rev)?);
+                        labels.len()
+                    }
+                    Algorithm::Scc => {
+                        labels.extend(components(&graph, &rev));
+                        labels.len()
+                    }
+                    Algorithm::Rank => {
+                        let (a, b) = (&args[0], &args[1]);
+                        ranks.extend(pagerank::scores(
+                            &graph,
+                            &rev,
+                            a.read_f64(row),
+                            b.read_i32(row),
+                        )?);
+                        ranks.len()
+                    }
+                    Algorithm::Path => {
+                        let (a, b) = (&args[0], &args[1]);
+
+                        if !super::valid_path_weights(&graph) {
+                            return Err(super::PATH_WEIGHT_ERROR.into());
+                        }
+                        paths.push(shortest(
+                            &graph,
+                            &ids,
+                            &rev,
+                            a.read_i32(row),
+                            b.read_i32(row),
+                        )?);
+                        paths.len()
+                    }
+                    _ => unreachable!("undirected or raw input handled above"),
                 }
-                paths.len()
             }
         };
         let entries = duckdb_vector_get_data(output).cast::<duckdb_list_entry>();
@@ -280,12 +476,39 @@ unsafe fn evaluate(
     // Reserve can relocate child buffers. Acquire all pointers after resizing.
     let child = duckdb_list_vector_get_child(output);
     let first = duckdb_struct_vector_get_child(child, 0);
+    if matches!(kind, Algorithm::Cycle) {
+        let ptr = duckdb_vector_get_data(first).cast::<i32>();
+        for (i, value) in cycles.into_iter().enumerate() {
+            *ptr.add(i) = value;
+        }
+        return Ok(());
+    }
     let second = duckdb_struct_vector_get_child(child, 1);
     match kind {
         Algorithm::Topology(_) | Algorithm::Louvain | Algorithm::Scc => {
             write_pairs(first, second, labels)
         }
-        Algorithm::Source(_) | Algorithm::Rank => write_pairs(first, second, ranks),
+        Algorithm::Cycle => unreachable!(),
+        Algorithm::Edges | Algorithm::Mst => {
+            let a = duckdb_vector_get_data(first).cast::<i32>();
+            let b = duckdb_vector_get_data(second).cast::<i32>();
+            let c = duckdb_vector_get_data(duckdb_struct_vector_get_child(child, 2)).cast::<f64>();
+            for (i, (u, v, w)) in triples.into_iter().enumerate() {
+                *a.add(i) = u;
+                *b.add(i) = v;
+                *c.add(i) = w;
+            }
+        }
+        Algorithm::Connected | Algorithm::Triangles | Algorithm::Topo => {
+            write_pairs(first, second, labels)
+        }
+        Algorithm::Neighbors
+        | Algorithm::Between
+        | Algorithm::Close
+        | Algorithm::Eigen
+        | Algorithm::Clustering
+        | Algorithm::Source(_)
+        | Algorithm::Rank => write_pairs(first, second, ranks),
         Algorithm::Path => {
             let weights = duckdb_vector_get_data(second).cast::<f64>();
             for (i, (text, w)) in paths.into_iter().enumerate() {

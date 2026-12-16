@@ -69,12 +69,23 @@ SELECT * FROM petgraph_build_graph(
 
 ### Grouped graph algorithms
 
-Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all ten
+Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all 21
 scalar functions. Each returns a list of records. An empty or NULL list returns
 `[]`, so `unnest` emits no rows for that group. NULL edge records or fields are errors.
 
 | Function | Record fields | Semantics |
 |---|---|---|
+| `petgraph_betweenness_centrality_list(edges)` | `node, score` | Unnormalized undirected betweenness using hop counts. |
+| `petgraph_closeness_centrality_list(edges)` | `node, centrality` | Closeness using outgoing hop distances. |
+| `petgraph_clustering_list(edges)` | `node, clustering_coefficient` | Fraction of neighbor pairs connected in the simple undirected projection. |
+| `petgraph_connected_components_list(edges)` | `node, component_id` | Connected components of an undirected graph. |
+| `petgraph_edges_list(edges)` | `src, dst, weight` | List edges and weights. |
+| `petgraph_eigenvector_centrality_list(edges, iterations, tolerance)` | `node, centrality` | Iterate eigenvector centrality on a directed graph. |
+| `petgraph_is_cyclic_list(edges)` | `is_cyclic` | Test for a directed cycle. |
+| `petgraph_mst_list(edges)` | `src, dst, weight` | Minimum spanning forest on an undirected graph. |
+| `petgraph_neighbors_list(edges, node)` | `neighbor, weight` | List outgoing neighbors on a directed graph. |
+| `petgraph_toposort_list(edges)` | `position, node` | Topological order of a directed acyclic graph. |
+| `petgraph_triangles_list(edges)` | `node, triangle_count` | Count incident triangles per node on a simple undirected projection. |
 | `petgraph_personalized_pagerank_list(edges, seed, alpha, iterations)` | `node, score` | Directed, single seed |
 | `petgraph_dijkstra_list(edges, source)` | `node, distance` | Directed, weighted |
 | `petgraph_jaccard_list(edges, source)` | `node, score` | Undirected neighbor overlap |
@@ -113,6 +124,13 @@ The algorithm contracts communities between levels and raises an error if a leve
 fails to converge in 100 passes. These changes can alter earlier community results.
 The legacy named interface still expects a directed graph. Component and community
 IDs are local to a graph. Order the input list consistently for reproducible tie breaks.
+
+All 21 graph queries have a grouped counterpart. The cycle check emits one
+record per nonempty graph. Empty or NULL lists produce no records, including for
+neighbors and cycle checks. MST rejects non-finite weights. Eigenvector centrality
+requires a positive iteration count and a finite positive tolerance. The existing
+betweenness convention counts ordered pairs on an undirected graph. Closeness
+uses outward distances and divides reachable-node closeness by `n - 1`.
 
 ### Source-based analytics
 
@@ -249,14 +267,16 @@ duckdb -unsigned -c "LOAD 'build/release/extension/petgraph_ext/petgraph_ext.duc
 
 ### Testing
 
-```bash
-# Run SQLLogicTest suite
-make test_release
-
-# Run smoke test (requires duckdb Python package)
-pip install duckdb
-duckdb -unsigned -c "LOAD 'petgraph_ext.duckdb_extension'; .read test/sql/petgraph.test"
+```sh
+cargo test --locked --release --lib
+cargo clippy --locked --release --all-targets -- -D warnings
+python3 benchmarks/check_sql.py /absolute/path/to/petgraph_ext.duckdb_extension
 ```
+
+The SQL replay requires the DuckDB Python package. See the [benchmark notes](benchmarks/README.md)
+for versions, single-source Dijkstra measurements and raw samples. Named graphs
+are process-local. Use distinct names across connections and avoid sharing a process
+between tenants that require isolated graph registries.
 
 ## Roadmap
 

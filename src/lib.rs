@@ -392,20 +392,7 @@ fn build_petgraph_connected_components() -> Result<TableFunctionBuilder, Extensi
         .with_state::<CcState, _>(|bind| {
             let param = unsafe { bind.get_parameter_value(0) }.as_str_or("").to_string();
             let (g, _, ni_to_id) = resolve_undigraph(&param).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let mut data = Vec::new();
-            let mut visited = vec![false; g.node_count()];
-            let mut comp_id = 0;
-            for start in g.node_indices() {
-                if visited[start.index()] { continue; }
-                let mut dfs = Dfs::new(g.as_ref(), start);
-                while let Some(n) = dfs.next(g.as_ref()) {
-                    if !visited[n.index()] {
-                        visited[n.index()] = true;
-                        data.push((ni_to_id.get(&n).copied().unwrap_or(-1), comp_id));
-                    }
-                }
-                comp_id += 1;
-            }
+            let data = grouped::connected_components(&g, &ni_to_id)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("component_id", TypeId::Integer);
             Ok(CcState { data, offset: 0 })
@@ -437,6 +424,8 @@ struct PrState { data: Vec<(i32, f64)>, offset: usize }
 mod pagerank;
 #[path = "edge_lists.rs"]
 mod edge_lists;
+#[path = "grouped.rs"]
+mod grouped;
 #[path = "source.rs"]
 mod source;
 
@@ -483,16 +472,7 @@ fn build_petgraph_betweenness_centrality() -> Result<TableFunctionBuilder, Exten
         .param(TypeId::Varchar)
         .with_state::<BcState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_undigraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            // rustworkx-core's unnormalized Brandes betweenness (include_endpoints=false,
-            // normalized=false, parallel_threshold=1024). It counts each undirected edge
-            // contribution at 0.5, i.e. exactly half of the convention this function has
-            // always returned, so the ×2 below keeps the SQL output bit-identical to the
-            // old hand-rolled implementation while gaining rayon parallelism.
-            let cb = rwc_betweenness(g.as_ref(), false, false, 1024);
-            let mut data: Vec<(i32, f64)> = cb.iter().enumerate()
-                .map(|(i, &s)| { let ni = NodeIndex::new(i); (ni_to_id.get(&ni).copied().unwrap_or(i as i32), s.unwrap_or(0.0) * 2.0) })
-                .collect();
-            data.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let data = grouped::betweenness_centrality(&g, &ni_to_id)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("score", TypeId::Double);
             Ok(BcState { data, offset: 0 })
@@ -558,14 +538,7 @@ fn build_petgraph_mst() -> Result<TableFunctionBuilder, ExtensionError> {
         .param(TypeId::Varchar)
         .with_state::<MstState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_undigraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let data: Vec<(i32, i32, f64)> = algo::min_spanning_tree(g.as_ref())
-                .filter_map(|el| match el {
-                    Element::Edge { source, target, weight } => {
-                        let s = NodeIndex::new(source); let t = NodeIndex::new(target);
-                        Some((ni_to_id.get(&s).copied().unwrap_or(-1), ni_to_id.get(&t).copied().unwrap_or(-1), weight))
-                    }
-                    Element::Node { .. } => None,
-                }).collect();
+            let data = grouped::mst(&g, &ni_to_id)?;
             bind.add_result_column("src", TypeId::Integer);
             bind.add_result_column("dst", TypeId::Integer);
             bind.add_result_column("weight", TypeId::Double);
@@ -614,11 +587,7 @@ fn build_petgraph_closeness_centrality() -> Result<TableFunctionBuilder, Extensi
         .param(TypeId::Varchar)
         .with_state::<ClState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let scores = closeness_centrality(g.as_ref());
-            let mut data: Vec<(i32, f64)> = scores.iter().enumerate()
-                .map(|(i, &s)| { let ni = NodeIndex::new(i); (ni_to_id.get(&ni).copied().unwrap_or(i as i32), s) })
-                .collect();
-            data.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let data = grouped::closeness_centrality(&g, &ni_to_id)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("centrality", TypeId::Double);
             Ok(ClState { data, offset: 0 })
@@ -679,13 +648,9 @@ fn build_petgraph_eigenvector_centrality() -> Result<TableFunctionBuilder, Exten
         .param(TypeId::Varchar).param(TypeId::Integer).param(TypeId::Double)
         .with_state::<EvState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let max_iter = if bind.parameter_count() >= 2 { unsafe { bind.get_parameter_value(1) }.as_i64_or(100) as usize } else { 100 };
-            let tolerance = if bind.parameter_count() >= 3 { unsafe { bind.get_parameter_value(2) }.as_f64_or(1e-6) } else { 1e-6 };
-            let scores = eigenvector_centrality(g.as_ref(), max_iter, tolerance);
-            let mut data: Vec<(i32, f64)> = scores.iter().enumerate()
-                .map(|(i, &s)| { let ni = NodeIndex::new(i); (ni_to_id.get(&ni).copied().unwrap_or(i as i32), s) })
-                .collect();
-            data.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let max_iter = unsafe { bind.get_parameter_value(1) }.as_i32_or(0);
+            let tolerance = unsafe { bind.get_parameter_value(2) }.as_f64_or(0.0);
+            let data = grouped::eigenvector_centrality(&g, &ni_to_id,max_iter,tolerance)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("centrality", TypeId::Double);
             Ok(EvState { data, offset: 0 })
@@ -731,9 +696,7 @@ fn build_petgraph_triangles() -> Result<TableFunctionBuilder, ExtensionError> {
         .with_state::<TrState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or(""))
                 .map_err(|e| ExtensionError::new(e.to_string()))?;
-            let data = topology::triangles(&g, &ni_to_id).into_iter().map(|(id, count, _)| {
-                i32::try_from(count).map(|n| (id, n)).map_err(|_| ExtensionError::new("triangle count exceeds INTEGER"))
-            }).collect::<Result<Vec<_>, _>>()?;
+            let data = grouped::triangles(&g, &ni_to_id)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("triangle_count", TypeId::Integer);
             Ok(TrState { data, offset: 0 })
@@ -768,10 +731,7 @@ fn build_petgraph_clustering() -> Result<TableFunctionBuilder, ExtensionError> {
         .with_state::<ClustState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or(""))
                 .map_err(|e| ExtensionError::new(e.to_string()))?;
-            let data = topology::triangles(&g, &ni_to_id).into_iter().map(|(id, count, degree)| {
-                let coeff = if degree < 2 { 0.0 } else { 2.0 * count as f64 / (degree * (degree-1)) as f64 };
-                (id, coeff)
-            }).collect();
+            let data = grouped::clustering(&g, &ni_to_id)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("clustering_coefficient", TypeId::Double);
             Ok(ClustState { data, offset: 0 })
@@ -833,15 +793,7 @@ fn build_petgraph_toposort() -> Result<TableFunctionBuilder, ExtensionError> {
         .param(TypeId::Varchar)
         .with_state::<TsState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let data = match algo::toposort(g.as_ref(), None) {
-                Ok(order) => order.iter().enumerate()
-                    .map(|(pos, n)| (pos as i32, ni_to_id.get(n).copied().unwrap_or(-1)))
-                    .collect(),
-                Err(cycle) => {
-                    let node_id = ni_to_id.get(&cycle.node_id()).copied().unwrap_or(-1);
-                    return Err(ExtensionError::new(format!("graph contains a cycle at node {node_id}")));
-                }
-            };
+            let data = grouped::toposort(&g, &ni_to_id)?;
             bind.add_result_column("position", TypeId::Integer);
             bind.add_result_column("node", TypeId::Integer);
             Ok(TsState { data, offset: 0 })
@@ -951,12 +903,7 @@ fn build_petgraph_neighbors() -> Result<TableFunctionBuilder, ExtensionError> {
             }
             let (g, id_to_ni, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
             let node = unsafe { bind.get_parameter_value(1) }.as_i64_or(0) as i32;
-            let ni = *id_to_ni.get(&node).ok_or_else(|| ExtensionError::new(format!("node '{node}' not in graph")))?;
-            let mut data: Vec<(i32, f64)> = g.edges(ni).map(|e| {
-                let target = g.edge_endpoints(e.id()).unwrap().1;
-                (ni_to_id.get(&target).copied().unwrap_or(-1), *e.weight())
-            }).collect();
-            data.sort_by_key(|a| a.0);
+            let data = grouped::neighbors(&g, &ni_to_id,&id_to_ni,node)?;
             bind.add_result_column("neighbor", TypeId::Integer);
             bind.add_result_column("weight", TypeId::Double);
             Ok(NbState { data, offset: 0 })

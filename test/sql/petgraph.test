@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-36	36
+47	47
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -594,3 +594,83 @@ query II
 SELECT count(*), countif(node NOT IN (i,i+1) OR core_number<>1) FROM (SELECT i,unnest(petgraph_k_core_list([{src:i,dst:i+1,weight:1}]),recursive:=true) FROM (SELECT i::INT i FROM range(3000) t(i)))
 ----
 6000	0
+
+query I
+WITH a AS (FROM petgraph_edges('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_edges_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_neighbors('[(1,2,1),(2,3,2),(1,3,4)]',1)), b AS (SELECT unnest(petgraph_neighbors_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}],1),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_connected_components('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_connected_components_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_mst('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_mst_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_betweenness_centrality('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_betweenness_centrality_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_closeness_centrality('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_closeness_centrality_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_eigenvector_centrality('[(1,2,1),(2,3,2),(1,3,4)]',100,1e-6)), b AS (SELECT unnest(petgraph_eigenvector_centrality_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}],100,1e-6),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_triangles('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_triangles_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_clustering('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_clustering_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_toposort('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_toposort_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_is_cyclic('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_is_cyclic_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query III
+SELECT len(petgraph_is_cyclic_list(NULL)),len(petgraph_is_cyclic_list([])),len(petgraph_neighbors_list([],1))
+----
+0	0	0
+
+statement error
+SELECT * FROM petgraph_eigenvector_centrality('[(1,2)]',0,0.1)
+----
+positive iterations
+
+statement error
+SELECT petgraph_eigenvector_centrality_list([{src:1,dst:2,weight:1}],-1,0.1)
+----
+positive iterations
+
+statement error
+SELECT petgraph_mst_list([{src:1,dst:2,weight:'NaN'::DOUBLE}])
+----
+finite weights
+
+statement error
+SELECT petgraph_toposort_list([{src:1,dst:1,weight:1}])
+----
+cycle
