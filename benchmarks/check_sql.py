@@ -719,3 +719,30 @@ for i, rows in plans:
         for x in rows
     )
 print("5001 mixed two-swap N-1 plans passed")
+
+plans = con.execute(
+    """select i,petgraph_robust_p_median_within_multistart_varchar('@batch14',['001'],[2],['1','杭州长字符串节点'],[2,2],1,['001'],[2],(i%3)::double) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(plans) == 5001
+for i, rows in plans:
+    assert all(
+        (x["double_swaps"], x["starts"], x["cache_hits"]) == (0, 1, 0) for x in rows
+    )
+    spare = "杭州长字符串节点" if i % 3 == 2 else "1"
+    level = 2 if i % 3 == 2 else 0
+    assert len(rows) == 2
+    assert [(x["site"], x["demand"], x["assigned"]) for x in rows] == [
+        ("001", "001", 2),
+        (spare, None, 0),
+    ]
+    assert all(
+        (x["worst_site"], x["worst_served"], x["worst_unmet"])
+        == ("001", level, 2 - level)
+        for x in rows
+    )
+    assert all(
+        (x["plans_evaluated"], x["swaps"], x["plans_pruned"], x["outages_evaluated"])
+        == (2, 0, 0, 4)
+        for x in rows
+    )
+print("5001 mixed multistart N-1 plans passed")

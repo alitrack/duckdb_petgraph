@@ -13,6 +13,8 @@ pub(in super::super) enum Mode {
     RobustLocal,
     Pair,
     RobustPair,
+    Multi,
+    RobustMulti,
 }
 impl Mode {
     pub(in super::super) fn width(self) -> usize {
@@ -24,6 +26,8 @@ impl Mode {
             Self::RobustLocal => 14,
             Self::Pair => 10,
             Self::RobustPair => 15,
+            Self::Multi => 12,
+            Self::RobustMulti => 18,
         }
     }
 }
@@ -39,7 +43,12 @@ pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, Ty
     ];
     if matches!(
         mode,
-        Mode::Local | Mode::RobustLocal | Mode::Pair | Mode::RobustPair
+        Mode::Local
+            | Mode::RobustLocal
+            | Mode::Pair
+            | Mode::RobustPair
+            | Mode::Multi
+            | Mode::RobustMulti
     ) {
         cols.extend([
             ("is_new", TypeId::Integer),
@@ -52,28 +61,46 @@ pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, Ty
             ("combinations_checked", BigInt),
         ]);
     }
-    if matches!(mode, Mode::Robust | Mode::RobustLocal | Mode::RobustPair) {
+    if matches!(
+        mode,
+        Mode::Robust | Mode::RobustLocal | Mode::RobustPair | Mode::RobustMulti
+    ) {
         cols.extend([
             ("worst_site", id),
             ("worst_served", BigInt),
             ("worst_unmet", BigInt),
         ]);
     }
-    if matches!(mode, Mode::RobustLocal | Mode::RobustPair) {
+    if matches!(
+        mode,
+        Mode::RobustLocal | Mode::RobustPair | Mode::RobustMulti
+    ) {
         cols.extend([("plans_pruned", BigInt), ("outages_evaluated", BigInt)]);
     }
-    if matches!(mode, Mode::Pair | Mode::RobustPair) {
+    if matches!(
+        mode,
+        Mode::Pair | Mode::RobustPair | Mode::Multi | Mode::RobustMulti
+    ) {
         cols.push(("double_swaps", BigInt));
+    }
+    if matches!(mode, Mode::Multi | Mode::RobustMulti) {
+        cols.extend([("starts", BigInt), ("cache_hits", BigInt)]);
+    }
+    if mode == Mode::RobustMulti {
+        cols.push(("bound_hits", BigInt));
     }
     cols
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(in super::super) struct Allocation {
     demand: Option<i32>,
     new_site: bool,
     checked: i64,
     swaps: i64,
     doubles: i64,
+    starts: i64,
+    hits: i64,
+    bound_hits: i64,
     pruned: i64,
     outages: i64,
     worst: (i32, i64, i64),
@@ -89,6 +116,17 @@ impl Allocation {
         i: usize,
         id: impl Fn(duckdb_vector, usize, i32),
     ) {
+        let v = if matches!(v.len(), 12 | 18) {
+            let (base, stats) = v.split_at(if v.len() == 18 { 15 } else { 10 });
+            if stats.len() == 3 {
+                *duckdb_vector_get_data(stats[2]).cast::<i64>().add(i) = self.bound_hits;
+            }
+            *duckdb_vector_get_data(stats[0]).cast::<i64>().add(i) = self.starts;
+            *duckdb_vector_get_data(stats[1]).cast::<i64>().add(i) = self.hits;
+            base
+        } else {
+            v
+        };
         if matches!(v.len(), 10 | 15) {
             *duckdb_vector_get_data(v[v.len() - 1]).cast::<i64>().add(i) = self.doubles;
         }
@@ -207,18 +245,35 @@ fn solve<T: petgraph::EdgeType>(
     let mut sites = validated(sites, &rev)?;
     let mut demands = validated(demands, &rev)?;
     demands.retain(|&(_, q)| q > 0);
-    let pairs = matches!(&plan, Some((_, _, Mode::Pair | Mode::RobustPair)));
+    let multi = matches!(&plan, Some((_, _, Mode::Multi | Mode::RobustMulti)));
+    let pairs = matches!(
+        &plan,
+        Some((
+            _,
+            _,
+            Mode::Pair | Mode::RobustPair | Mode::Multi | Mode::RobustMulti
+        ))
+    );
     let local = matches!(
         &plan,
         Some((
             _,
             _,
-            Mode::Local | Mode::RobustLocal | Mode::Pair | Mode::RobustPair
+            Mode::Local
+                | Mode::RobustLocal
+                | Mode::Pair
+                | Mode::RobustPair
+                | Mode::Multi
+                | Mode::RobustMulti
         ))
     );
     let robust = matches!(
         &plan,
-        Some((_, _, Mode::Robust | Mode::RobustLocal | Mode::RobustPair))
+        Some((
+            _,
+            _,
+            Mode::Robust | Mode::RobustLocal | Mode::RobustPair | Mode::RobustMulti
+        ))
     );
     let total = if robust {
         demands
@@ -273,6 +328,7 @@ fn solve<T: petgraph::EdgeType>(
             "assignment exceeds 1000000 active site-demand pairs",
         ));
     }
+    let extra = if multi { local::extra_starts(n, p) } else { 0 };
     // At least the greedy rounds and one complete swap pass must fit.
     let weight = |k: usize| {
         if robust {
@@ -301,7 +357,8 @@ fn solve<T: petgraph::EdgeType>(
         } else {
             0
         };
-        if (additions + pass + pair_pass) * demands.len() as u128 > 10_000_000 {
+        let restarts = extra as u128 * (weight(fixed + p) + pass + pair_pass);
+        if (additions + pass + pair_pass + restarts) * demands.len() as u128 > 10_000_000 {
             return Err(ExtensionError::new(
                 "local search exceeds 10000000 pair evaluations",
             ));
@@ -328,12 +385,24 @@ fn solve<T: petgraph::EdgeType>(
     let (arcs, exp) = routes(g, &sites, &demands, radius)?;
     // One common binary exponent makes integer objectives comparable across plans.
     let mut work = local::Work::default();
+    let mut memo = local::Memo::default();
     let mut evaluate =
         |combo: Vec<usize>, floor: i64| -> Result<Option<local::Plan>, ExtensionError> {
             work.charge(fixed + combo.len(), demands.len(), robust)?;
+            if multi {
+                if let Some(cached) = memo.get(&combo) {
+                    work.hits += 1;
+                    return Ok(Some(cached));
+                }
+                if robust && memo.rejects(&combo, floor) {
+                    work.bound_hits += 1;
+                    work.pruned += 1;
+                    return Ok(None);
+                }
+            }
             let selected: Vec<_> = (0..fixed).chain(combo.iter().copied()).collect();
             let outage = if robust {
-                let Some(worst) = worst_outage(
+                let worst = worst_outage(
                     &selected,
                     &sites,
                     &demands,
@@ -341,7 +410,11 @@ fn solve<T: petgraph::EdgeType>(
                     &rev,
                     floor,
                     &mut work.outages,
-                ) else {
+                );
+                if worst.0 < floor {
+                    if multi {
+                        memo.limit(combo, worst.0);
+                    }
                     work.pruned += 1;
                     return Ok(None);
                 };
@@ -357,15 +430,21 @@ fn solve<T: petgraph::EdgeType>(
                 .collect();
             let (flow, cost, rows) = transport(&rev, &active, &demands, edges, exp)?;
             let score = (outage.0, flow, Min(cost));
-            Ok(Some(local::Plan {
+            let plan = local::Plan {
                 sites: combo,
                 score,
                 critical: outage,
                 rows,
-            }))
+            };
+            if multi {
+                memo.remember(&plan);
+            }
+            Ok(Some(plan))
         };
-    let (plan, swaps, doubles) = if local {
-        local::search_local(fixed, sites.len(), p, pairs, evaluate)?
+    let (plan, swaps, doubles) = if multi {
+        local::multistart(fixed, sites.len(), p, evaluate)?
+    } else if local {
+        local::search_local(fixed, sites.len(), p, pairs, None, evaluate)?
     } else {
         let mut best = None;
         for combo in (fixed..sites.len()).combinations(p) {
@@ -411,6 +490,13 @@ fn solve<T: petgraph::EdgeType>(
             }
         }
     }
+    if multi {
+        for row in &mut result {
+            row.starts = 1 + extra as i64;
+            row.hits = work.hits;
+            row.bound_hits = work.bound_hits;
+        }
+    }
     if robust {
         for row in &mut result {
             row.pruned = work.pruned;
@@ -430,7 +516,7 @@ fn worst_outage(
     rev: &Reverse,
     floor: i64,
     solves: &mut i64,
-) -> Option<(i64, i32)> {
+) -> (i64, i32) {
     let source = selected.len() + demands.len();
     let sink = source + 1;
     let mut worst = (i64::MAX, i32::MAX);
@@ -454,10 +540,10 @@ fn worst_outage(
         // The minimum over more outages can only decrease. Equality still
         // needs normal flow, cost and the sorted candidate IDs to break ties.
         if worst.0 < floor {
-            return None;
+            break;
         }
     }
-    Some(worst)
+    worst
 }
 type Routes = Vec<Vec<(usize, f64)>>;
 fn routes<T: petgraph::EdgeType>(
@@ -574,7 +660,19 @@ pub(in super::super) fn table(
     mode: Mode,
 ) -> Result<TableFunctionBuilder, ExtensionError> {
     let planning = mode != Mode::Fixed;
-    let name = if mode == Mode::Pair {
+    let name = if mode == Mode::Multi {
+        if bounded {
+            "petgraph_capacitated_p_median_within_multistart"
+        } else {
+            "petgraph_capacitated_p_median_multistart"
+        }
+    } else if mode == Mode::RobustMulti {
+        if bounded {
+            "petgraph_robust_p_median_within_multistart"
+        } else {
+            "petgraph_robust_p_median_multistart"
+        }
+    } else if mode == Mode::Pair {
         if bounded {
             "petgraph_capacitated_p_median_within_2swap"
         } else {

@@ -550,3 +550,27 @@ inline graph parsing. DuckDB 2.0.1, one thread. `two_swap_samples.jsonl` records
 Double exchanges closed all six ordinary and three N-1 objective gaps on this
 seed. The SQL suite separately exercises a remaining local optimum. Large
 candidate pools may exceed the double-pass budget even when singles fit.
+
+### Deterministic multistart versus two-site exchanges
+
+Run `taskset -c 6 python benchmarks/multistart.py EXTENSION REP` for REP 1
+through 6 in separate Linux processes. Each uses DuckDB 2.0.1 with one thread,
+100 seeded 12-choose-4 problems with 16 demand nodes, and an untimed exact
+reference. Alternate mode order, warm a full batch, then time a second batch
+including inline graph parsing, column lookup and fetching results. All 24
+batches, warm times, cumulative process peak KiB and the release binary SHA-256
+are in `multistart_samples.jsonl`.
+
+| Model | Mode | Exact objective matches | Proposals | Complete hits | Bound hits | Outage solves | Median batch ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| capacitated | 2swap | 100 | 24888 | 0 | 0 | 0 | 182.33 |
+| capacitated | multistart | 100 | 257776 | 220070 | 0 | 0 | 293.06 |
+| robust | 2swap | 100 | 24488 | 0 | 0 | 32157 | 95.42 |
+| robust | multistart | 100 | 254504 | 34977 | 173717 | 83611 | 243.08 |
+
+Both modes matched all 100 objectives per model on this seed. Extra starts
+increased elapsed time in all six runs per model. Cache hits count proposals,
+not saved milliseconds. `check_assignment.py` independently enumerates the
+300 eight-choose-three problems with NetworkX. `test/sql/petgraph.test`
+includes a six-site example where restarts help, plus two numberings of a
+nine-site example showing that even multistart can miss the optimum.

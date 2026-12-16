@@ -1,6 +1,7 @@
 //! Greedy construction and best-improvement single and optional double swaps on sorted candidate indices.
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Plan {
     pub sites: Vec<usize>,
     pub score: (i64, i128, Min<i128>),
@@ -23,6 +24,8 @@ pub(super) struct Work {
     pub evaluations: i64,
     pub pruned: i64,
     pub outages: i64,
+    pub hits: i64,
+    pub bound_hits: i64,
     pairs: usize,
 }
 impl Work {
@@ -49,6 +52,7 @@ pub(super) fn search_local(
     end: usize,
     p: usize,
     pairs: bool,
+    seed: Option<Vec<usize>>,
     mut evaluate: impl FnMut(Vec<usize>, i64) -> Result<Option<Plan>, ExtensionError>,
 ) -> Result<(Plan, i64, i64), ExtensionError> {
     if p == end - first {
@@ -59,8 +63,12 @@ pub(super) fn search_local(
             0,
         ));
     }
-    let mut current = None;
-    for _ in 0..p {
+    let seeded = seed.is_some();
+    let mut current = match seed {
+        Some(ids) => evaluate(ids, 0)?,
+        None => None,
+    };
+    for _ in 0..if seeded { 0 } else { p } {
         let chosen = current
             .as_ref()
             .map_or(&[][..], |x: &Plan| x.sites.as_slice());
@@ -134,9 +142,89 @@ pub(super) fn search_local(
     }
     Ok((current, swaps, doubles))
 }
+// A full single/double neighborhood already covers every subset when
+// at most two sites are selected or omitted.
+pub(super) fn extra_starts(n: usize, p: usize) -> usize {
+    if p.min(n - p) <= 2 {
+        0
+    } else {
+        n.min(8)
+    }
+}
+
+pub(super) fn multistart(
+    first: usize,
+    end: usize,
+    p: usize,
+    mut evaluate: impl FnMut(Vec<usize>, i64) -> Result<Option<Plan>, ExtensionError>,
+) -> Result<(Plan, i64, i64), ExtensionError> {
+    let (initial, mut swaps, mut doubles) = search_local(first, end, p, true, None, &mut evaluate)?;
+    let mut best = Some(initial);
+    let n = end - first;
+    let count = extra_starts(n, p);
+    for k in 0..count {
+        let offset = k * n / count;
+        let mut seed: Vec<_> = (0..p).map(|i| first + (offset + i) % n).collect();
+        seed.sort_unstable();
+        let (plan, s, d) = search_local(first, end, p, true, Some(seed), &mut evaluate)?;
+        plan.consider(&mut best);
+        swaps += s;
+        doubles += d;
+    }
+    Ok((best.unwrap(), swaps, doubles))
+}
+
+// Cache only fully scored plans. Keep a bounded payload per SQL invocation.
+#[derive(Default)]
+pub(super) struct Memo {
+    entries: std::collections::HashMap<Vec<usize>, Plan>,
+    upper: std::collections::HashMap<Vec<usize>, i64>,
+    bytes: usize,
+}
+impl Memo {
+    // A partial minimum is an upper bound on worst service, never a score.
+    pub fn rejects(&self, ids: &[usize], floor: i64) -> bool {
+        self.upper.get(ids).is_some_and(|&limit| limit < floor)
+    }
+    pub fn limit(&mut self, ids: Vec<usize>, limit: i64) {
+        if let Some(old) = self.upper.get_mut(&ids) {
+            *old = (*old).min(limit);
+            return;
+        }
+        let bytes =
+            std::mem::size_of_val(ids.as_slice()) + std::mem::size_of::<(Vec<usize>, i64)>();
+        if self.bytes + bytes <= 8 * 1024 * 1024 {
+            self.bytes += bytes;
+            self.upper.insert(ids, limit);
+        }
+    }
+    pub fn get(&self, ids: &[usize]) -> Option<Plan> {
+        self.entries.get(ids).cloned()
+    }
+    pub fn remember(&mut self, plan: &Plan) {
+        let bytes = std::mem::size_of::<Plan>()
+            + std::mem::size_of_val(plan.rows.as_slice())
+            + 2 * std::mem::size_of_val(plan.sites.as_slice());
+        if self.bytes + bytes <= 8 * 1024 * 1024 {
+            self.entries.insert(plan.sites.clone(), plan.clone());
+            self.bytes += bytes;
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounds_are_strict_and_subset_specific() {
+        let mut memo = Memo::default();
+        memo.limit(vec![1, 3], 7);
+        assert!(!memo.rejects(&[1, 3], 7));
+        assert!(!memo.rejects(&[1, 2], 9));
+        memo.limit(vec![1, 3], 5);
+        memo.limit(vec![1, 3], 6);
+        assert!(memo.rejects(&[1, 3], 6));
+        assert!(!memo.rejects(&[1, 3], 4));
+    }
     #[test]
     fn robust_work_includes_failed_sites() {
         let mut work = Work::default();

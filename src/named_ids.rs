@@ -73,9 +73,13 @@ fn facility(op: u8) -> Option<median::Mode> {
 }
 
 const PAIR: u8 = 39;
+const MSTART: u8 = 43;
 const PAIR_WITHIN: u8 = 40;
+const MSTART_WITHIN: u8 = 44;
 const RPAIR: u8 = 41;
+const RMSTART: u8 = 45;
 const RPAIR_WITHIN: u8 = 42;
+const RMSTART_WITHIN: u8 = 46;
 const N1: u8 = 37;
 const N1_WITHIN: u8 = 38;
 const LOCAL: u8 = 35;
@@ -85,7 +89,9 @@ const ROBUST_WITHIN: u8 = 34;
 fn assignment_mode(op: u8) -> assignment::Mode {
     match op {
         PAIR | PAIR_WITHIN => assignment::Mode::Pair,
+        MSTART | MSTART_WITHIN => assignment::Mode::Multi,
         RPAIR | RPAIR_WITHIN => assignment::Mode::RobustPair,
+        RMSTART | RMSTART_WITHIN => assignment::Mode::RobustMulti,
         N1 | N1_WITHIN => assignment::Mode::RobustLocal,
         LOCAL | LOCAL_WITHIN => assignment::Mode::Local,
         ROBUST | ROBUST_WITHIN => assignment::Mode::Robust,
@@ -217,6 +223,38 @@ pub(super) fn register<const TEXT: bool>(
                 assignment::Mode::RobustLocal,
             )
             .function(read::<TEXT, N1_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "capacitated_p_median_multistart",
+                false,
+                assignment::Mode::Multi,
+            )
+            .function(read::<TEXT, MSTART>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "capacitated_p_median_within_multistart",
+                true,
+                assignment::Mode::Multi,
+            )
+            .function(read::<TEXT, MSTART_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "robust_p_median_multistart",
+                false,
+                assignment::Mode::RobustMulti,
+            )
+            .function(read::<TEXT, RMSTART>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "robust_p_median_within_multistart",
+                true,
+                assignment::Mode::RobustMulti,
+            )
+            .function(read::<TEXT, RMSTART_WITHIN>),
         )?;
         reg.register_scalar(
             assignment_fn("capacitated_p_median_2swap", false, assignment::Mode::Pair)
@@ -498,12 +536,16 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | LOCAL
             | N1
             | PAIR
+            | MSTART
             | RPAIR
+            | RMSTART
             | ROBUST_WITHIN
             | LOCAL_WITHIN
             | N1_WITHIN
             | PAIR_WITHIN
+            | MSTART_WITHIN
             | RPAIR_WITHIN
+            | RMSTART_WITHIN
             | OUTAGE
             | OUTAGE_WITHIN
     ) || facility(OP).is_some()
@@ -667,12 +709,16 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 | LOCAL
                 | N1
                 | PAIR
+                | MSTART
                 | RPAIR
+                | RMSTART
                 | ROBUST_WITHIN
                 | LOCAL_WITHIN
                 | N1_WITHIN
                 | PAIR_WITHIN
+                | MSTART_WITHIN
                 | RPAIR_WITHIN
+                | RMSTART_WITHIN
                 | OUTAGE
                 | OUTAGE_WITHIN
         ) {
@@ -699,7 +745,9 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     | LOCAL_WITHIN
                     | N1_WITHIN
                     | PAIR_WITHIN
+                    | MSTART_WITHIN
                     | RPAIR_WITHIN
+                    | RMSTART_WITHIN
             )
             .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
             if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
@@ -886,12 +934,16 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             | LOCAL
             | N1
             | PAIR
+            | MSTART
             | RPAIR
+            | RMSTART
             | ROBUST_WITHIN
             | LOCAL_WITHIN
             | N1_WITHIN
             | PAIR_WITHIN
+            | MSTART_WITHIN
             | RPAIR_WITHIN
+            | RMSTART_WITHIN
     ) {
         let child = resize(output, total)?;
         let cols: Vec<_> = (0..assignment_mode(OP).width() as u64)

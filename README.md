@@ -753,6 +753,41 @@ capacity sites and D positive demands, the limits are `S*D <= 1,000,000` and
 `S*S*D <= 10,000,000`, checked before shortest-path searches. See the
 [outage checks](benchmarks/README.md#capacity-constrained-outages).
 
+### Deterministic multistart placement
+
+`petgraph_capacitated_p_median_multistart` and `petgraph_robust_p_median_multistart`
+accept the same inputs and optimize the same objectives as `_2swap`. For radius
+limits use `_within_multistart`. Append `_bigint` or `_varchar` for typed graphs.
+
+```sql
+SELECT DISTINCT site, starts, plans_evaluated, cache_hits
+FROM petgraph_capacitated_p_median_multistart(
+  '[(1,10,1),(1,11,1),(1,12,1),(2,13,1),(2,14,1),(2,15,1),(3,16,1),(3,17,1),(3,18,1),
+    (4,10,1),(5,11,1),(6,12,1),(4,13,1),(5,14,1),(6,15,1),(4,16,1),(5,17,1),(6,18,1),
+    (4,19,1),(5,20,1),(6,21,1)]',
+  [], [], [1,2,3,4,5,6], repeat([9],6), 3,
+  range(10,22)::int[], [3,3,3,2,2,2,2,2,2,1,1,1]
+) WHERE is_new = 1 ORDER BY site;
+```
+
+Sites 4, 5 and 6 serve all 24 units. Greedy construction followed by single
+and double swaps alone serves 21. Multistart retains that baseline and tries
+up to eight more starting sets. For n sorted candidates and m = min(n,8),
+start k takes p consecutive candidates from floor(k*n/m), wrapping around.
+Each start runs the same single and double exchanges. Skip extra starts when
+at most two candidates are selected or omitted, since all possible sets are
+already reachable in one exchange. Existing sites remain fixed. Relabeling
+business IDs can change these windows and the resulting local optimum.
+
+`starts` includes the baseline. Move and proposal counters cover all starts.
+`cache_hits` counts complete plan reuse. N-1 `bound_hits` is the subset of
+`plans_pruned` rejected by a cached upper bound strictly below the current
+threshold. A complete cached result takes precedence. Each call shares one
+forward distance matrix and up to 8 MiB of estimated memo payload across starts
+(excludes hash table and allocator overhead). Once full, uncached combinations
+can be recomputed. The 10 million evaluation budget includes all proposals,
+even cache hits. Overruns raise an error. Use `_exact` for certified optimality.
+
 ### Optional two-site exchanges
 
 Use `petgraph_capacitated_p_median_2swap` or `petgraph_robust_p_median_2swap`

@@ -475,6 +475,10 @@ for trial in range(300):
     pair = score_plan(c, args, "_2swap")
     resilient_pair = robust_score(c, args, "_2swap")
     assert pair[:2] == optimum[:2] and resilient_pair[:3] == optimal_n1[:3]
+    multi = score_plan(c, args, "_multistart")
+    multi_n1 = robust_score(c, args, "_multistart")
+    assert multi[:2] == optimum[:2] and multi_n1[:3] == optimal_n1[:3]
+    assert len(multi[2]) == len(multi_n1[3]) == 3
     if heuristic[:2] != pair[:2]:
         fixed_cases[0].append(trial)
     if local_n1[:3] != resilient_pair[:3]:
@@ -492,6 +496,8 @@ for trial in range(300):
             network.add_edge(v, "t", capacity=need, weight=0)
         flow = nx.max_flow_min_cost(network, "s", "t")
         normal_score = (sum(flow["s"].values()), -nx.cost_of_flow(network, flow))
+        if list(choice) == multi[2]:
+            assert normal_score == (multi[0], -multi[1])
         if ordinary_neighbor:
             assert normal_score <= (heuristic[0], -heuristic[1])
         assert normal_score <= (pair[0], -pair[1])
@@ -511,6 +517,8 @@ for trial in range(300):
                 *resilient_pair[:3],
                 resilient_pair[4],
             )
+        if list(choice) == multi_n1[3]:
+            assert (floor, *normal_score, failed) == (*multi_n1[:3], multi_n1[4])
         if robust_distance <= 1:
             assert (floor, *normal_score) <= local_n1[:3]
             if robust_distance == 0:
@@ -519,3 +527,4 @@ print("N-1 eight choose three", risk_gaps)
 print("eight choose three", gaps)
 assert list(map(len, fixed_cases)) == [6, 3]
 print("pair matches 300 per model, improved trials", fixed_cases)
+print("multistart matches 300 per model against NetworkX")

@@ -305,3 +305,26 @@ for model in ("capacitated", "robust"):
         assert "local search exceeds 10000000" in str(exc), exc
     else:
         raise AssertionError("two-swap work limit ignored")
+    rows = c.execute(
+        f"from petgraph_{model}_p_median_within_multistart('@r',[0],[3],?,?,3,?,?,3)",
+        [seeds[1:], cap, targets, [2] * 16],
+    ).fetchall()
+    assert sorted({r[1] for r in rows if r[6]}) == [seeds[i] for i in (2, 4, 6)]
+    offset = 15 if model == "robust" else 10
+    assert all(r[offset] == 8 and 0 < r[offset + 1] < r[7] for r in rows)
+    if model == "robust":
+        assert rows[0][9:12] == (seeds[2], 11, 21)
+    print("million-edge multistart", model, rows[0][7:])
+    # The initial two-swap pass fits but the combined restarts exceed budget.
+    for mode in ("2swap", "multistart"):
+        d = 100 if model == "capacitated" else 25
+        try:
+            c.execute(
+                f"from petgraph_{model}_p_median_{mode}('@r',[],[],range(40)::int[],repeat([1],40),4,range({d})::int[],repeat([1],{d}))"
+            ).fetchall()
+        except duckdb.Error as exc:
+            assert mode == "multistart" and "local search exceeds 10000000" in str(
+                exc
+            ), exc
+        else:
+            assert mode == "2swap"
