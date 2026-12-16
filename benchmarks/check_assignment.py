@@ -8,10 +8,57 @@ from collections import Counter
 import duckdb
 import networkx as nx
 
+
+def local_reference(pool, p, sites, keys, fixed, capacities, net, options, scores):
+    def reference(subset):
+        if subset not in scores:
+            network = net.copy()
+            for pos, u in enumerate(sites):
+                if pos >= fixed and keys[u] not in subset:
+                    network.remove_node(u)
+                else:
+                    network["start"][u]["capacity"] = capacities[pos]
+                    for v in network[u]:
+                        network[u][v]["capacity"] = capacities[pos]
+            flow_ref = nx.max_flow_min_cost(network, "start", "end")
+            scores[subset] = (
+                -sum(flow_ref["start"].values()),
+                nx.cost_of_flow(network, flow_ref) / 4,
+            )
+        return scores[subset], subset
+
+    local = ()
+    passes = effort = 0
+    if p == len(pool):
+        local = tuple(pool)
+        effort = 1
+    else:
+        for _ in range(p):
+            effort += len(pool) - len(local)
+            _, local = min(
+                reference(tuple(sorted((*local, x)))) for x in pool if x not in local
+            )
+        if p > 1:
+            while True:
+                neighbors = [
+                    reference(tuple(ids))
+                    for _, _, ids in options
+                    if len(set(ids) - set(local)) == 1
+                ]
+                effort += len(neighbors)
+                value, alternative = min(neighbors)
+                if value >= scores[local]:
+                    break
+                local = alternative
+                passes += 1
+    return local, passes, effort
+
+
 if not __debug__:
     raise RuntimeError("assertions required")
 c = duckdb.connect(config={"allow_unsigned_extensions": True})
 c.execute("LOAD '{}'".format(sys.argv[1].replace("'", "''")))
+local_stats = Counter()
 rng = random.Random(1620)
 checks = shortages = splits = 0
 plans = idle = short = 0
@@ -219,18 +266,42 @@ for trial in range(150):
             worst, normal, expense, selection, critical = min(resilient)
             changed += int(selection != winner)
             improved += int(worst < next(x[0] for x in resilient if x[3] == winner))
-            for robust in (False, True):
+            scores = {
+                tuple(choice): (negflow, price) for negflow, price, choice in options
+            }
+            pool = sorted(params[0][fixed:])
+
+            local, passes, effort = local_reference(
+                pool, p, sites, keys, fixed, capacities, net, options, scores
+            )
+            local_stats["cases"] += 1
+            local_stats["swapped"] += int(passes > 0)
+            local_stats["less_service"] += int(scores[local][0] > neg)
+            local_stats["higher_cost_same_service"] += int(
+                scores[local][0] == neg and scores[local][1] > objective
+            )
+            for kind in ("exact", "local", "robust"):
+                robust = kind == "robust"
+                query = sql
+                expected_count = len(options)
                 if robust:
-                    sql = sql.replace("capacitated_p_median", "robust_p_median")
+                    query = sql.replace("capacitated_p_median", "robust_p_median")
                     neg, objective, winner = normal, expense, selection
-                rows = c.execute(sql, args).fetchall()
+                elif kind == "local":
+                    query = sql.replace("_exact", "")
+                    neg, objective = scores[local]
+                    winner = list(local)
+                    expected_count = effort
+                rows = c.execute(query, args).fetchall()
                 if robust:
                     assert all(
                         row[8:] == (critical, -worst, sum(needs) + worst)
                         for row in rows
-                    ), (sql, rows, resilient)
-                    rows = [row[:8] for row in rows]
+                    ), (query, rows, resilient)
                     robust_count += 1
+                elif kind == "local":
+                    assert all(row[8:] == (passes,) for row in rows)
+                rows = [row[:8] for row in rows]
                 assert sorted({r[1] for r in rows if r[6]}) == winner, (
                     op,
                     rows,
@@ -240,7 +311,7 @@ for trial in range(150):
                 accounted.clear()
                 cost = 0
                 for demand, site, qty, unmet, unit, amount, new, checked in rows:
-                    assert checked == len(options) and new == int(site in winner)
+                    assert checked == expected_count and new == int(site in winner)
                     if demand is None:
                         assert (
                             new
@@ -272,7 +343,7 @@ for trial in range(150):
                 assert sorted(r[1] for r in rows if r[0] is None) == [
                     x for x in winner if not used[keys.index(x)]
                 ]
-                if not robust:
+                if kind == "exact":
                     plans += 1
                     idle += int(any(r[0] is None for r in rows))
                     short += int(-neg < sum(needs))
@@ -289,3 +360,54 @@ print(
 print("capacitated plans", plans, "with idle sites", idle, "with unmet", short)
 print("assignment plans", checks, "with unmet", shortages, "with split service", splits)
 print("individual capacitated outages", outages)
+print("local", local_stats)
+
+
+def score_plan(connection, values, ending):
+    return connection.execute(
+        f"select sum(assigned),coalesce(sum(total_cost),0),list(distinct site order by site) filter(is_new=1) from petgraph_capacitated_p_median{ending}(?,[],[],?,?,3,?,?)",
+        values,
+    ).fetchall()[0]
+
+
+# Eight candidates give three-site plans room to get stuck at local optima.
+rng = random.Random(1624)
+gaps = Counter()
+for trial in range(300):
+    edges = [
+        (u, v, rng.randrange(1, 20))
+        for u in range(8)
+        for v in range(10, 22)
+        if rng.random() < 0.42
+    ]
+    edges.extend((u, u, 0) for u in range(22))
+    capacities = [rng.randrange(2, 9) for _ in range(8)]
+    needs = [rng.randrange(1, 4) for _ in range(12)]
+    args = [str(edges), list(range(8)), capacities, list(range(10, 22)), needs]
+
+    optimum = score_plan(c, args, "_exact")
+    heuristic = score_plan(c, args, "")
+    assert (optimum[0], -optimum[1]) >= (heuristic[0], -heuristic[1])
+    if optimum[0] > heuristic[0]:
+        gaps["lower service"] += 1
+    elif optimum[1] < heuristic[1]:
+        gaps["higher cost"] += 1
+    else:
+        gaps["matched objective"] += 1
+    for choice in itertools.combinations(range(8), 3):
+        if len(set(choice) - set(heuristic[2])) != 1:
+            continue
+        network = nx.DiGraph()
+        for u in choice:
+            network.add_edge("s", u, capacity=capacities[u], weight=0)
+        for u, v, w in edges:
+            if u in choice and u != v:
+                network.add_edge(u, v, capacity=capacities[u], weight=w)
+        for v, need in enumerate(needs, 10):
+            network.add_edge(v, "t", capacity=need, weight=0)
+        flow = nx.max_flow_min_cost(network, "s", "t")
+        assert (sum(flow["s"].values()), -nx.cost_of_flow(network, flow)) <= (
+            heuristic[0],
+            -heuristic[1],
+        )
+print("eight choose three", gaps)

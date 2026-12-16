@@ -656,3 +656,17 @@ for i, rows in plans:
         for x in rows
     )
 print("5001 mixed robust plans passed")
+
+plans = con.execute(
+    """select i,petgraph_capacitated_p_median_within_varchar('@batch14',[],[],['杭州长字符串节点','1'],[2,1],1,['001'],[3],(i%3)::double) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(plans) == 5001
+for i, rows in plans:
+    (chosen,) = [x for x in rows if x["is_new"]]
+    (gap,) = [x for x in rows if not x["is_new"]]
+    assert all((x["plans_evaluated"], x["swaps"]) == (2, 0) for x in rows)
+    assert gap["unmet"] == (1 if i % 3 == 2 else 3) and gap["site"] is None
+    assert (chosen["site"], chosen["demand"]) == (
+        ("杭州长字符串节点", "001") if i % 3 == 2 else ("1", None)
+    )
+print("5001 mixed local capacitated plans passed")

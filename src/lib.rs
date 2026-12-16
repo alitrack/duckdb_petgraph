@@ -1105,7 +1105,12 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(routes::radius());
     reg!(routes::assignment::outage::table(false));
     reg!(routes::assignment::outage::table(true));
-    for mode in [routes::assignment::Mode::Fixed, routes::assignment::Mode::Select, routes::assignment::Mode::Robust] {
+    for mode in [
+        routes::assignment::Mode::Fixed,
+        routes::assignment::Mode::Select,
+        routes::assignment::Mode::Local,
+        routes::assignment::Mode::Robust,
+    ] {
         reg!(routes::assignment::table(false, mode));
         reg!(routes::assignment::table(true, mode));
     }

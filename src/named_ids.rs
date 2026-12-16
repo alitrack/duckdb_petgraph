@@ -72,10 +72,13 @@ fn facility(op: u8) -> Option<median::Mode> {
     })
 }
 
+const LOCAL: u8 = 35;
+const LOCAL_WITHIN: u8 = 36;
 const ROBUST: u8 = 33;
 const ROBUST_WITHIN: u8 = 34;
 fn assignment_mode(op: u8) -> assignment::Mode {
     match op {
+        LOCAL | LOCAL_WITHIN => assignment::Mode::Local,
         ROBUST | ROBUST_WITHIN => assignment::Mode::Robust,
         CAP | CAP_WITHIN => assignment::Mode::Select,
         _ => assignment::Mode::Fixed,
@@ -173,6 +176,14 @@ pub(super) fn register<const TEXT: bool>(
                 assignment::Mode::Select,
             )
             .function(read::<TEXT, CAP_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("capacitated_p_median", false, assignment::Mode::Local)
+                .function(read::<TEXT, LOCAL>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("capacitated_p_median_within", true, assignment::Mode::Local)
+                .function(read::<TEXT, LOCAL_WITHIN>),
         )?;
         reg.register_scalar(
             assignment_fn("robust_p_median_exact", false, assignment::Mode::Robust)
@@ -439,7 +450,9 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | CAP
             | CAP_WITHIN
             | ROBUST
+            | LOCAL
             | ROBUST_WITHIN
+            | LOCAL_WITHIN
             | OUTAGE
             | OUTAGE_WITHIN
     ) || facility(OP).is_some()
@@ -600,7 +613,9 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 | CAP
                 | CAP_WITHIN
                 | ROBUST
+                | LOCAL
                 | ROBUST_WITHIN
+                | LOCAL_WITHIN
                 | OUTAGE
                 | OUTAGE_WITHIN
         ) {
@@ -620,7 +635,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             let planning = mode != assignment::Mode::Fixed;
             let radius = matches!(
                 OP,
-                ASSIGN_WITHIN | CAP_WITHIN | OUTAGE_WITHIN | ROBUST_WITHIN
+                ASSIGN_WITHIN | CAP_WITHIN | OUTAGE_WITHIN | ROBUST_WITHIN | LOCAL_WITHIN
             )
             .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
             if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
@@ -799,7 +814,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     }
     if matches!(
         OP,
-        ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN | ROBUST | ROBUST_WITHIN
+        ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN | ROBUST | LOCAL | ROBUST_WITHIN | LOCAL_WITHIN
     ) {
         let child = resize(output, total)?;
         let cols: Vec<_> = (0..assignment_mode(OP).width() as u64)

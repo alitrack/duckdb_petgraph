@@ -640,6 +640,40 @@ scaled exactly from binary DOUBLE distances. Unsupported cost ranges and
 nonfinite shipment costs raise errors. Output quantities are BIGINT and
 reported costs use DOUBLE arithmetic. See [checks](benchmarks/README.md#capacity-constrained-assignment).
 
+### Capacitated p-median by local search
+
+Use `petgraph_capacitated_p_median` for larger candidate pools. It accepts the
+same inputs as the exact model below. `petgraph_capacitated_p_median_within`
+takes a final inclusive radius. Append `_bigint` or `_varchar` for typed named
+graphs and expand the list with `unnest(..., recursive := true)`.
+
+```sql
+FROM petgraph_capacitated_p_median(
+  '[(1,10,1),(2,10,0),(3,10,2),(3,11,3)]',
+  [1], [1], [2,3], [1,3], 1, [10,11], [2,3]
+) ORDER BY demand, site NULLS LAST;
+```
+
+The query keeps site 1 and adds site 3. Four units ship for a cost of 9 and
+one remains unmet. The first seven columns match the exact model. The last
+two repeat plan statistics. `plans_evaluated` counts flow solves, including
+partial and repeated subsets. `swaps` counts accepted replacements.
+
+Each addition maximizes served units and then minimizes cost using a full
+reallocation. Once exactly `p` sites have been added, each pass considers
+replacing any one addition with any unused candidate. Only the best strict
+improvement is accepted. Equal improvements favor the lexicographically
+smallest sorted tuple of IDs. Existing sites stay fixed. One addition exhausts
+the choices in construction. Opening all candidates requires just one solve.
+
+The result is a single-swap local optimum. Multiple simultaneous replacements
+can improve service or cost. Check `sum(unmet)` and use the exact variant for
+small problems that require proof of optimality. Forward distances are reused.
+The input limit is 1,000,000 active site-demand pairs. Each solve charges its
+active site count times the positive demand count against a cumulative limit
+of 10,000,000. Exceeding either limit raises an error. See the
+[quality checks and timings](benchmarks/README.md#local-capacitated-selection).
+
 ### Exact capacitated p-median with shortfalls
 
 Choose exactly `p` new facilities while keeping existing capacity. For every

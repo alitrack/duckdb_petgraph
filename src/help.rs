@@ -151,6 +151,9 @@ fn entries() -> Vec<Row> {
                 "robust_p_median_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked, worst_site, worst_served, worst_unmet",0,"Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
             ("robust_p_median_within_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked, worst_site, worst_served, worst_unmet",0,"Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
             (
+                "capacitated_p_median",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps",0,"Greedy capacitated placement and improving single swaps. Maximize served units then minimize cost."),
+            ("capacitated_p_median_within",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps",0,"Greedy capacitated placement and improving single swaps. Maximize served units then minimize cost."),
+            (
                 "capacitated_p_median_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",0,"Enumerate p new sites with capacities. Maximize served units then minimize cost."),
             ("capacitated_p_median_within_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",0,"Enumerate p new sites with capacities. Maximize served units then minimize cost."),
             ("min_cost_assignment",", sites, capacities, demands, quantities",format!(", [{a}], [2], [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost",0,"Maximize served integer units, then minimize cost. NULL site marks unmet units."),
@@ -488,6 +491,16 @@ fn entries() -> Vec<Row> {
             .into(),
     );
     add("robust_p_median_within_exact","table","graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius","demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked, worst_site, worst_served, worst_unmet","Maximize minimum service after any one active site closes, then normal service, then minimize normal cost.","SELECT * FROM petgraph_robust_p_median_within_exact('[(1,2,1)]',[],[],[1],[2],1,[2],[3], 2);".into());
+    add(
+        "capacitated_p_median",
+        "table",
+        "graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities",
+        "demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps",
+        "Greedy capacitated placement and improving single swaps. Maximize served units then minimize cost.",
+        "SELECT * FROM petgraph_capacitated_p_median('[(1,2,1)]',[],[],[1],[2],1,[2],[3]);"
+            .into(),
+    );
+    add("capacitated_p_median_within","table","graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius","demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps","Greedy capacitated placement and improving single swaps. Maximize served units then minimize cost.","SELECT * FROM petgraph_capacitated_p_median_within('[(1,2,1)]',[],[],[1],[2],1,[2],[3], 2);".into());
     add(
         "capacitated_p_median_exact",
         "table",

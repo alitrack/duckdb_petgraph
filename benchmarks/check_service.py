@@ -244,3 +244,24 @@ except duckdb.Error as exc:
     assert "10000000 pair evaluations" in str(exc), exc
 else:
     raise AssertionError("robust search limit ignored")
+
+rows = c.execute(
+    "from petgraph_capacitated_p_median_within('@r',[0],[3],?,?,3,?,?,3)",
+    [seeds[1:], cap, targets, [2] * 16],
+).fetchall()
+chosen = sorted({x[1] for x in rows if x[6]})
+assert chosen == [seeds[i] for i in (2, 4, 6)] and {r[7:] for r in rows} == {(30, 0)}
+assert (
+    sum(r[2] for r in rows),
+    sum(r[3] for r in rows),
+    sum(r[5] or 0 for r in rows),
+) == (15, 17, 37)
+print("million-edge local capacitated", chosen, rows[0][7:])
+try:
+    c.execute(
+        "from petgraph_capacitated_p_median('@r',[],[],range(100)::int[],repeat([1],100),10,range(1000)::int[],repeat([1],1000))"
+    ).fetchall()
+except duckdb.Error as exc:
+    assert "local search exceeds 10000000" in str(exc), exc
+else:
+    raise AssertionError("local work limit ignored")

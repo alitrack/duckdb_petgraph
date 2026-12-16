@@ -8,6 +8,7 @@ use libduckdb_sys::duckdb_vector;
 pub(in super::super) enum Mode {
     Fixed,
     Select,
+    Local,
     Robust,
 }
 impl Mode {
@@ -15,6 +16,7 @@ impl Mode {
         match self {
             Self::Fixed => 6,
             Self::Select => 8,
+            Self::Local => 9,
             Self::Robust => 11,
         }
     }
@@ -29,7 +31,13 @@ pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, Ty
         ("unit_cost", Double),
         ("total_cost", Double),
     ];
-    if mode != Mode::Fixed {
+    if mode == Mode::Local {
+        cols.extend([
+            ("is_new", TypeId::Integer),
+            ("plans_evaluated", BigInt),
+            ("swaps", BigInt),
+        ]);
+    } else if mode != Mode::Fixed {
         cols.extend([
             ("is_new", TypeId::Integer),
             ("combinations_checked", BigInt),
@@ -49,6 +57,7 @@ pub(in super::super) struct Allocation {
     demand: Option<i32>,
     new_site: bool,
     checked: i64,
+    swaps: i64,
     worst: (i32, i64, i64),
     site: Option<i32>,
     assigned: i64,
@@ -62,6 +71,9 @@ impl Allocation {
         i: usize,
         id: impl Fn(duckdb_vector, usize, i32),
     ) {
+        if v.len() == 9 {
+            *duckdb_vector_get_data(v[8]).cast::<i64>().add(i) = self.swaps;
+        }
         if v.len() == 11 {
             id(v[8], i, self.worst.0);
             *duckdb_vector_get_data(v[9]).cast::<i64>().add(i) = self.worst.1;
@@ -153,6 +165,8 @@ impl CachedGraph {
         dispatch!(self, solve, sites, demands, radius, plan)
     }
 }
+#[path = "cap_local.rs"]
+mod local;
 fn solve<T: petgraph::EdgeType>(
     g: &petgraph::Graph<(), f64, T>,
     rev: Arc<Reverse>,
@@ -167,6 +181,7 @@ fn solve<T: petgraph::EdgeType>(
     let mut sites = validated(sites, &rev)?;
     let mut demands = validated(demands, &rev)?;
     demands.retain(|&(_, q)| q > 0);
+    let local = matches!(&plan, Some((_, _, Mode::Local)));
     let robust = matches!(&plan, Some((_, _, Mode::Robust)));
     let total = if robust {
         demands
@@ -221,7 +236,23 @@ fn solve<T: petgraph::EdgeType>(
             "assignment exceeds 1000000 active site-demand pairs",
         ));
     }
-    if p > 0 {
+    // At least the greedy rounds and one complete swap pass must fit.
+    if local && p < n {
+        let additions = (1..=p)
+            .map(|k| (n - k + 1) as u128 * (fixed + k) as u128)
+            .sum::<u128>();
+        let pass = if p > 1 {
+            p as u128 * (n - p) as u128 * (fixed + p) as u128
+        } else {
+            0
+        };
+        if (additions + pass) * demands.len() as u128 > 10_000_000 {
+            return Err(ExtensionError::new(
+                "local search exceeds 10000000 pair evaluations",
+            ));
+        }
+    }
+    if p > 0 && !local {
         let mut count = 1u128;
         for i in 1..=p.min(n - p) {
             count = count * (n - i + 1) as u128 / i as u128;
@@ -241,13 +272,9 @@ fn solve<T: petgraph::EdgeType>(
     }
     let (arcs, exp) = routes(g, &sites, &demands, radius)?;
     // One common binary exponent makes integer objectives comparable across plans.
-    let mut best = None;
-    let mut winner = Vec::new();
-    let mut critical = (0, 0);
-    let mut result = Vec::new();
-    let mut checked = 0;
-    for combo in (fixed..sites.len()).combinations(p) {
-        checked += 1;
+    let mut work = local::Work::default();
+    let mut evaluate = |combo: Vec<usize>| -> Result<local::Plan, ExtensionError> {
+        work.charge(fixed + combo.len(), demands.len())?;
         let selected: Vec<_> = (0..fixed).chain(combo.iter().copied()).collect();
         let active: Vec<_> = selected.iter().map(|&i| sites[i]).collect();
         let edges = selected
@@ -262,18 +289,38 @@ fn solve<T: petgraph::EdgeType>(
             (0, 0)
         };
         let score = (outage.0, flow, Min(cost));
-        if best.is_none_or(|old| score > old) {
-            best = Some(score);
-            result = rows;
-            critical = outage;
-            winner = combo;
+        Ok(local::Plan {
+            sites: combo,
+            score,
+            critical: outage,
+            rows,
+        })
+    };
+    let (plan, swaps) = if local {
+        local::search_local(fixed, sites.len(), p, evaluate)?
+    } else {
+        let mut best = None;
+        for combo in (fixed..sites.len()).combinations(p) {
+            evaluate(combo)?.consider(&mut best);
         }
-    }
+        (
+            best.ok_or_else(|| ExtensionError::new("no assignment plan"))?,
+            0,
+        )
+    };
+    let local::Plan {
+        sites: winner,
+        critical,
+        rows: mut result,
+        ..
+    } = plan;
+    let checked = work.evaluations;
     if p > 0 {
         let selected: Vec<_> = winner.iter().map(|&i| rev[&sites[i].0]).collect();
         let mut idle: HashSet<_> = selected.iter().copied().collect();
         for row in &mut result {
             row.checked = checked;
+            row.swaps = swaps;
             if let Some(id) = row.site {
                 row.new_site = selected.binary_search(&id).is_ok();
                 idle.remove(&id);
@@ -285,6 +332,7 @@ fn solve<T: petgraph::EdgeType>(
                     site: Some(id),
                     new_site: true,
                     checked,
+                    swaps,
                     ..Default::default()
                 });
             }
@@ -443,7 +491,13 @@ pub(in super::super) fn table(
     mode: Mode,
 ) -> Result<TableFunctionBuilder, ExtensionError> {
     let planning = mode != Mode::Fixed;
-    let name = if mode == Mode::Robust {
+    let name = if mode == Mode::Local {
+        if bounded {
+            "petgraph_capacitated_p_median_within"
+        } else {
+            "petgraph_capacitated_p_median"
+        }
+    } else if mode == Mode::Robust {
         if bounded {
             "petgraph_robust_p_median_within_exact"
         } else {

@@ -449,3 +449,48 @@ The fixed site serves three units. New sites 125000, 250000 and 375000 each
 serve four. Normal service is 15 at cost 37. Losing any new site leaves 11
 served and 21 unmet. The smallest tied failure ID is 125000. DuckDB 1.5.6 and
 2.0.1 both passed, including a workload over the N-1 evaluation limit.
+
+## Local capacitated selection
+
+`check_assignment.py` compares 1,800 cases to an independent NetworkX
+construction and swap search. All matched the exhaustive objective, including
+21 with swaps. In a separate 300 random eight-candidate, three-addition
+comparison against SQL enumeration, 294 matched the objective, five served
+fewer units and one cost more at equal service. NetworkX checked every
+single replacement in these 300 cases. The SQL suite also includes a
+12-unit example where local search serves 10 and enumeration serves 12.
+
+`check_service.py` checks a million-edge ring on DuckDB 1.5.6 and 2.0.1.
+Seven candidates and three additions yielded 30 evaluations, no swaps,
+15 served, 17 unmet and cost 37. The timing workload below is separate.
+
+Run each sample from the repository root with a fresh Linux process.
+
+```sh
+for trial in 1 2 3 4 5; do
+  for n in 32 64 128 256; do
+    taskset -c 6 python benchmarks/cap_local.py "$EXT" "$n" || exit 1
+  done
+done
+```
+
+DuckDB 2.0.1, one thread, CPU 6. The graph is a cached undirected unit ring of
+10,000 vertices and 10,000 edges. Open four sites of capacity 16 from evenly
+spaced candidates, with 32 evenly spaced demands of two units each. One warmup
+precedes one timed SQL execution through fetchall per process, including the
+shortest paths and allocations. Graph construction is outside the timer.
+Peak RSS is Linux process ru_maxrss through result validation, including
+Python, DuckDB, graph construction, the exact limit check and warmup.
+Each row gives medians of five independent processes.
+
+| Candidates | Possible subsets | Flow solves | ms | Peak RSS MiB |
+|---:|---:|---:|---:|---:|
+| 32 | 35,960 | 234 | 10.79 | 79.11 |
+| 64 | 635,376 | 490 | 21.47 | 79.15 |
+| 128 | 10,668,000 | 1,002 | 42.36 | 79.34 |
+| 256 | 174,792,640 | 2,026 | 81.75 | 79.72 |
+
+All runs served 64 units at cost 40,000 and accepted zero swaps. Additional
+passes can cost more on other inputs. The exact solver rejected the subset
+count in each size, so these timings support no speedup claim. The
+[raw samples](cap_local_samples.jsonl) record the extension SHA-256.
