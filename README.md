@@ -495,6 +495,35 @@ Coverage runs one bounded search per center, retaining counts and the best two
 choices per node. The outage summary reuses the top-two search. See the
 [million-edge check](benchmarks/README.md#service-coverage).
 
+### Greedy maximum coverage
+
+Choose up to `k` new sites within a finite nonnegative travel radius. The
+unweighted function counts every graph node once, including sites. For a
+specific demand population, supply unique demand IDs and matching finite
+nonnegative weights. Only positive-weight nodes contribute to either count.
+
+```sql
+SELECT * FROM petgraph_max_coverage_weighted(
+  '[(1,10,1),(2,11,1),(2,12,1),(3,10,1),(3,12,1)]',
+  [1], [1,3,2,2], 2, 1, [10,11,12], [7,2,4]
+) ORDER BY step;
+```
+
+Site 1 already covers weight 7. Site 2 adds two nodes of combined weight 6,
+bringing `covered_weight` to 13. The query returns one row because no further
+site adds demand. Drop the final two arguments and use `petgraph_max_coverage`
+for unit weights. Both names also accept `_bigint` and `_varchar` suffixes for
+matching named graphs via `SELECT unnest(..., recursive := true)`.
+
+Each step maximizes `added_weight` among remaining sites, breaking ties by
+smallest original ID. `added_count` counts newly covered demand nodes.
+`covered_count` and `covered_weight` include existing facilities. Duplicate
+sites count once. Empty existing or candidate lists are valid. Zero budget or
+no improvement yields an empty result. The budget must be nonnegative.
+Paths start at sites and include the radius boundary. Sites have no capacity
+limits. **Greedy choices can miss the global optimum.** See the
+[exhaustive checks](benchmarks/README.md#greedy-site-selection).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

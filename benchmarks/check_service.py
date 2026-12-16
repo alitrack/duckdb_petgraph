@@ -45,3 +45,18 @@ for radius in (30, 25000, 200000):
     print(
         duckdb.__version__, radius, "covered", assigned * 8, "per outage", expected[0]
     )
+
+# At radius 30 each center covers 77 nodes, disjoint from all other regions.
+plans = c.execute(
+    f"from petgraph_max_coverage('@r',[0],{seeds},3,30) order by step"
+).fetchall()
+assert plans == [(i, seeds[i], 77, 77, 77 * (i + 1), 77 * (i + 1)) for i in (1, 2, 3)]
+weighted = c.execute(
+    f"from petgraph_max_coverage_weighted('@r',[0],{seeds},3,30,{seeds},[1,2,3,4,5,6,7,8]) order by step"
+).fetchall()
+assert weighted == [
+    (1, seeds[7], 1, 8, 2, 9),
+    (2, seeds[6], 1, 7, 3, 16),
+    (3, seeds[5], 1, 6, 4, 22),
+]
+print("million-edge location plans passed", plans, weighted)

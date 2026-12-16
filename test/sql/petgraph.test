@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-99	99
+105	105
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1439,3 +1439,75 @@ statement error
 FROM petgraph_service_failure_impact('[(1,3,0),(1,4,0),(2,3,1e308),(2,4,1e308)]',[1,2],1e308)
 ----
 total extra distance overflow
+
+query IIIRIR
+FROM petgraph_max_coverage_weighted('[(1,10,1),(2,11,1),(2,12,1),(3,10,1),(3,12,1)]',[1],[1,3,2,2],2,1,[10,11,12],[7,2,4])
+----
+1	2	2	6	3	13
+
+query IIIRIR
+FROM petgraph_max_coverage('[(1,2,1),(3,2,1)]',[],[3,1],5,1) ORDER BY step
+----
+1	1	2	2	2	2
+2	3	1	1	3	3
+
+query IIIRIR
+FROM petgraph_max_coverage_weighted('[(1,10),(1,11),(1,12),(1,13),(2,10),(2,11),(2,14),(3,12),(3,13),(3,15)]',[],[1,2,3],2,1,[10,11,12,13,14,15],[1,1,1,1,1,1]) ORDER BY step
+----
+1	1	4	4	4	4
+2	2	1	1	5	5
+
+query I
+SELECT count(*) FROM petgraph_max_coverage('[(1,2)]',[],[1],0,1)
+----
+0
+
+query I
+SELECT count(*) FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],2,1,[2],[0])
+----
+0
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2],[NULL])
+----
+NULL
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2],[-1])
+----
+finite nonnegative
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2,2],[1,2])
+----
+duplicate demand
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[],[1])
+----
+length mismatch
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[1,2],[1e308,1e308])
+----
+overflow
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],-1,1,[],[])
+----
+nonnegative
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,-1,[],[])
+----
+nonnegative
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2],['nan'::double])
+----
+finite
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[NULL],1,1,[],[])
+----
+NULL

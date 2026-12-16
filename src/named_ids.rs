@@ -1,5 +1,5 @@
 //! One registry read pins both graph and dictionary until all strings have been copied.
-use super::super::routes::service;
+use super::super::routes::{location, service};
 use super::super::{
     community, edge_lists, grouped, pagerank, source, CachedGraph, StoredGraph, GRAPH_REGISTRY,
     PATH_WEIGHT_ERROR,
@@ -51,6 +51,8 @@ impl Dictionary {
 }
 const MULTI: u8 = 8;
 const OD: u8 = 9;
+const LOCATE: u8 = 15;
+const WEIGHTED: u8 = 16;
 const COVER: u8 = 13;
 const IMPACT: u8 = 14;
 const TOP: u8 = 11;
@@ -89,6 +91,27 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
+    let locate_fn = |name, weighted| {
+        let mut f = builder(name)
+            .param_logical(LogicalType::list(id))
+            .param_logical(LogicalType::list(id))
+            .param(Integer)
+            .param(Double);
+        if weighted {
+            f = f
+                .param_logical(LogicalType::list(id))
+                .param_logical(LogicalType::list(Double));
+        }
+        f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+            &location::columns(id),
+        )))
+    };
+    unsafe {
+        reg.register_scalar(locate_fn("max_coverage", false).function(read::<TEXT, LOCATE>))?;
+        reg.register_scalar(
+            locate_fn("max_coverage_weighted", true).function(read::<TEXT, WEIGHTED>),
+        )?;
+    }
     let service_fn = |name, impact| {
         builder(name)
             .param_logical(LogicalType::list(id))
@@ -218,7 +241,10 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
         }
         graphs.push(snapshot::<TEXT>(args[0].read_str(row))?);
     }
-    if matches!(OP, MULTI | OD | WITHIN | TOP | BOUNDED_TOP | COVER | IMPACT) {
+    if matches!(
+        OP,
+        MULTI | OD | WITHIN | TOP | BOUNDED_TOP | COVER | IMPACT | LOCATE | WEIGHTED
+    ) {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
     }
     let mut triples = Vec::new();
@@ -330,6 +356,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     graphs: &[StoredGraph],
     args: &[VectorReader],
 ) -> Result<(), String> {
+    let mut plans = Vec::new();
     let mut reports = Vec::new();
     let mut total = 0usize;
     let mut results = Vec::new();
@@ -360,6 +387,47 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
+        if matches!(OP, LOCATE | WEIGHTED) {
+            let demand = if OP == WEIGHTED {
+                let v = duckdb_data_chunk_get_vector(input, 6);
+                let ent = &*duckdb_vector_get_data(v)
+                    .cast::<duckdb_list_entry>()
+                    .add(row);
+                let n = duckdb_list_vector_get_size(v);
+                let end = ent
+                    .offset
+                    .checked_add(ent.length)
+                    .filter(|&x| x <= n)
+                    .ok_or("invalid demand list")?;
+                let child = VectorReader::from_vector(duckdb_list_vector_get_child(v), n as usize);
+                let mut weights = Vec::with_capacity(ent.length as usize);
+                for i in ent.offset as usize..end as usize {
+                    if !child.is_valid(i) {
+                        return Err("NULL demand weight".into());
+                    }
+                    weights.push(child.read_f64(i));
+                }
+                Some((list(5)?, weights))
+            } else {
+                None
+            };
+            let plan = graph
+                .locate(
+                    list(1)?,
+                    list(2)?,
+                    args[3].read_i32(row),
+                    args[4].read_f64(row),
+                    demand,
+                )
+                .map_err(|e| e.to_string())?;
+            let end = total
+                .checked_add(plan.len())
+                .ok_or("location output too large")?;
+            entry(output, row, total, end);
+            plans.push((dict, total, plan));
+            total = end;
+            continue;
+        }
         if matches!(OP, COVER | IMPACT) {
             let report = graph
                 .service(list(1)?, args[2].read_f64(row), OP == IMPACT)
@@ -416,6 +484,16 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             _ => unreachable!(),
         }
         entry(output, row, start, results.len());
+    }
+    if matches!(OP, LOCATE | WEIGHTED) {
+        let child = resize(output, total)?;
+        let cols: [_; 6] = std::array::from_fn(|j| duckdb_struct_vector_get_child(child, j as _));
+        for (dict, start, plan) in plans {
+            for (i, pick) in plan.iter().enumerate() {
+                pick.write(&cols, start + i, |v, i, id| dict.key(id).write(v, i));
+            }
+        }
+        return Ok(());
     }
     if matches!(OP, COVER | IMPACT) {
         let child = resize(output, total)?;

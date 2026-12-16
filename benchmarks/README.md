@@ -319,3 +319,22 @@ produced the following results. Each outage affects one center independently.
 
 `check_networkx.py` also recomputes distances with one source disabled at a time
 on randomized directed and undirected multigraphs, preserving transit nodes.
+
+## Greedy site selection
+
+Run `python benchmarks/check_location.py EXTENSION` with NetworkX. Seed 1617
+generates 300 small multigraphs, each checked with three ID types and two
+weight modes. The script compares each pick to a full rescan using NetworkX
+reachability and enumerates candidate combinations for the optimum. On DuckDB
+2.0.1 all 1,800 plans matched the greedy reference. Six fell below optimum.
+These cases share graphs across modes and do not estimate a production rate.
+
+```sql
+FROM petgraph_max_coverage_weighted('[(1,10),(1,11),(1,12),(1,13),(2,10),(2,11),(2,14),(3,12),(3,13),(3,15)]',[],[1,2,3],2,1,[10,11,12,13,14,15],[1,1,1,1,1,1]) ORDER BY step;
+```
+
+The greedy choices 1 and 2 cover five demands. Sites 2 and 3 cover all six.
+The heap uses previous marginal gains as upper bounds and repeats bounded
+searches when needed. It avoids storing a dense site-by-node matrix. Heavy
+overlap can force repeated searches. `check_service.py` also checks both
+modes on one million edges with one existing site and three additions.

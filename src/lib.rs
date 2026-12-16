@@ -1103,6 +1103,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(routes::multi());
     reg!(routes::od());
     reg!(routes::radius());
+    reg!(routes::location::table(false));
+    reg!(routes::location::table(true));
     reg!(routes::service::table(false));
     reg!(routes::service::table(true));
     reg!(routes::ranked::table(false));

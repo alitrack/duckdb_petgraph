@@ -535,3 +535,11 @@ for i, coverage_group, impact_group in rows:
         assert z["failure_penalty"] == (2 if count == 2 else None)
     assert sum(z["lost_count"] for z in impact_group) == [1, 2, 0][i % 3]
 print("5001 integer service nodes and 5001 mixed typed service rows passed")
+plans = con.execute(
+    """select i,petgraph_max_coverage_weighted_varchar('@batch14',[],['001','1'],(i%3)::int,0,['001','1'],[1,2]) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(plans) == 5001
+for i, plan in plans:
+    assert [p["site"] for p in plan] == ["1", "001"][: i % 3]
+    assert [p["covered_weight"] for p in plan] == [2.0, 3.0][: i % 3]
+print("5001 mixed empty and nonempty location plans passed")

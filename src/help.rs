@@ -146,7 +146,9 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
-                "service_coverage",", sources, radius",format!(", [{a},{b}], 2"),"node, nearest_source, nearest_distance, backup_source, backup_distance, coverage_count, failure_penalty",0,"All nodes with distinct in-radius service counts and two closest sources."),
+                "max_coverage_weighted",", existing, candidates, k, radius, demand_nodes, weights",format!(", [], [{a},{b}], 1, 2, [{b}], [3]"),"step, site, added_count, added_weight, covered_count, covered_weight",0,"Greedily add up to k sites by positive marginal coverage. No optimality guarantee."),
+            ("max_coverage",", existing, candidates, k, radius",format!(", [], [{a},{b}], 1, 2"),"step, site, added_count, added_weight, covered_count, covered_weight",0,"Greedily add up to k sites by positive marginal coverage. No optimality guarantee."),
+            ("service_coverage",", sources, radius",format!(", [{a},{b}], 2"),"node, nearest_source, nearest_distance, backup_source, backup_distance, coverage_count, failure_penalty",0,"All nodes with distinct in-radius service counts and two closest sources."),
             ("service_failure_impact",", sources, radius",format!(", [{a},{b}], 2"),"source, assigned_count, lost_count, reassigned_count, longer_count, total_extra_distance",0,"Disable each service with routes open."),
             ("k_nearest_sources",
                 ", sources, k",
@@ -341,6 +343,22 @@ fn entries() -> Vec<Row> {
         "source, assigned_count, lost_count, reassigned_count, longer_count, total_extra_distance",
         "Disable one service at a time while keeping all routes open.",
         "SELECT * FROM petgraph_service_failure_impact('[(1,3,1),(2,3,2)]',[1,2],2);".into(),
+    );
+    add(
+        "max_coverage",
+        "table",
+        "graph, existing, candidates, k, radius",
+        "step, site, added_count, added_weight, covered_count, covered_weight",
+        "Greedily add up to k sites by positive marginal coverage. No optimality guarantee.",
+        "SELECT * FROM petgraph_max_coverage('[(1,2,1)]',[],[1],1,2);".into(),
+    );
+    add(
+        "max_coverage_weighted",
+        "table",
+        "graph, existing, candidates, k, radius, demand_nodes, weights",
+        "step, site, added_count, added_weight, covered_count, covered_weight",
+        "Greedily add up to k sites by positive marginal coverage. No optimality guarantee.",
+        "SELECT * FROM petgraph_max_coverage_weighted('[(1,2,1)]',[],[1],1,2,[2],[3]);".into(),
     );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
