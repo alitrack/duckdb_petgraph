@@ -640,6 +640,42 @@ scaled exactly from binary DOUBLE distances. Unsupported cost ranges and
 nonfinite shipment costs raise errors. Output quantities are BIGINT and
 reported costs use DOUBLE arithmetic. See [checks](benchmarks/README.md#capacity-constrained-assignment).
 
+### Exact capacitated p-median with shortfalls
+
+Choose exactly `p` new facilities while keeping existing capacity. For every
+subset, maximize served units and then minimize shipment cost. Compare plans
+in that same order. Ties select the lexicographically first tuple of original
+site IDs. A shortage is a valid result. For applications requiring full
+service, check `sum(unmet) = 0` before adopting a plan.
+
+```sql
+FROM petgraph_capacitated_p_median_exact(
+  '[(1,10,1),(2,10,0),(3,10,2),(3,11,3)]',
+  [1], [1],       -- existing IDs and capacities
+  [2,3], [1,3],   -- candidate IDs and capacities
+  1,              -- number to open
+  [10,11], [2,3]  -- demand IDs and units
+) ORDER BY demand, site NULLS LAST;
+```
+
+Site 3 opens. Four units ship for a cost of 9 and one remains unmet.
+`petgraph_capacitated_p_median_within_exact` accepts a final inclusive radius.
+Append `_varchar` or `_bigint` to either name for typed named graphs and use
+`unnest(..., recursive := true)`. Each ID list must be unique and candidates
+must be disjoint from existing sites. Use positive candidate capacities and
+at least one positive demand. Capacities and quantities are BIGINT units.
+
+The six assignment fields retain their meanings. `is_new = 1` marks rows of
+selected new facilities. Use distinct site IDs when counting them. An idle
+new site has NULL demand and costs and zero units. An unmet demand has NULL
+site and costs. `combinations_checked` repeats the plan count on every row.
+
+The solver reuses shortest paths and one exact integer cost scale across
+all combinations. Let F be the positive existing site count, N the candidate
+count and D the positive demand count. It rejects `(F+N)*D` above 1,000,000,
+`C(N,p)` above 10,000 or `C(N,p)*(F+p)*D` above 10,000,000. Each combination
+requires a flow solve. See [validation](benchmarks/README.md#capacitated-site-selection).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

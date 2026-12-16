@@ -72,6 +72,8 @@ fn facility(op: u8) -> Option<median::Mode> {
     })
 }
 
+const CAP: u8 = 29;
+const CAP_WITHIN: u8 = 30;
 const ASSIGN: u8 = 27;
 const ASSIGN_WITHIN: u8 = 28;
 const LOCATE: u8 = 15;
@@ -114,10 +116,16 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
-    let assignment_fn = |name, bounded| {
+    let assignment_fn = |name, bounded, planning| {
         let mut f = builder(name);
         for _ in 0..2 {
             f = f
+                .param_logical(LogicalType::list(id))
+                .param_logical(LogicalType::list(TypeId::BigInt));
+        }
+        if planning {
+            f = f
+                .param(Integer)
                 .param_logical(LogicalType::list(id))
                 .param_logical(LogicalType::list(TypeId::BigInt));
         }
@@ -125,15 +133,25 @@ pub(super) fn register<const TEXT: bool>(
             f = f.param(Double)
         }
         f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
-            &assignment::columns(id),
+            &assignment::columns(id, planning),
         )))
     };
     unsafe {
         reg.register_scalar(
-            assignment_fn("min_cost_assignment", false).function(read::<TEXT, ASSIGN>),
+            assignment_fn("min_cost_assignment", false, false).function(read::<TEXT, ASSIGN>),
         )?;
         reg.register_scalar(
-            assignment_fn("min_cost_assignment_within", true).function(read::<TEXT, ASSIGN_WITHIN>),
+            assignment_fn("min_cost_assignment_within", true, false)
+                .function(read::<TEXT, ASSIGN_WITHIN>),
+        )?;
+    }
+    unsafe {
+        reg.register_scalar(
+            assignment_fn("capacitated_p_median_exact", false, true).function(read::<TEXT, CAP>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("capacitated_p_median_within_exact", true, true)
+                .function(read::<TEXT, CAP_WITHIN>),
         )?;
     }
     let median_fn = |name, weighted, mode: median::Mode| {
@@ -360,6 +378,8 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | WEIGHTED
             | ASSIGN
             | ASSIGN_WITHIN
+            | CAP
+            | CAP_WITHIN
     ) || facility(OP).is_some()
     {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
@@ -510,7 +530,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
-        if matches!(OP, ASSIGN | ASSIGN_WITHIN) {
+        if matches!(OP, ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN) {
             let amounts = |col| -> Result<Vec<_>, String> {
                 let (child, range) = children(col)?;
                 range
@@ -523,9 +543,22 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     })
                     .collect()
             };
-            let radius = (OP == ASSIGN_WITHIN).then(|| args[5].read_f64(row));
+            let planning = matches!(OP, CAP | CAP_WITHIN);
+            let radius = matches!(OP, ASSIGN_WITHIN | CAP_WITHIN)
+                .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
+            let plan = if planning {
+                Some(((list(3)?, amounts(4)?), args[5].read_i32(row)))
+            } else {
+                None
+            };
+            let d = if planning { 6 } else { 3 };
             let rows = graph
-                .assign((list(1)?, amounts(2)?), (list(3)?, amounts(4)?), radius)
+                .assign(
+                    (list(1)?, amounts(2)?),
+                    (list(d)?, amounts(d + 1)?),
+                    radius,
+                    plan,
+                )
                 .map_err(|e| e.to_string())?;
             let end = total
                 .checked_add(rows.len())
@@ -665,9 +698,11 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
         }
         entry(output, row, start, results.len());
     }
-    if matches!(OP, ASSIGN | ASSIGN_WITHIN) {
+    if matches!(OP, ASSIGN | ASSIGN_WITHIN | CAP | CAP_WITHIN) {
         let child = resize(output, total)?;
-        let cols = std::array::from_fn(|j| duckdb_struct_vector_get_child(child, j as _));
+        let cols: Vec<_> = (0..if matches!(OP, CAP | CAP_WITHIN) { 8 } else { 6 })
+            .map(|j| duckdb_struct_vector_get_child(child, j))
+            .collect();
         for (dict, start, rows) in allocations {
             for (i, row) in rows.iter().enumerate() {
                 row.write(&cols, start + i, |v, i, id| dict.key(id).write(v, i));

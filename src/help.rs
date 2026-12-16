@@ -146,7 +146,9 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
-                "min_cost_assignment",", sites, capacities, demands, quantities",format!(", [{a}], [2], [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost",0,"Maximize served integer units, then minimize cost. NULL site marks unmet units."),
+                "capacitated_p_median_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",0,"Enumerate p new sites with capacities. Maximize served units then minimize cost."),
+            ("capacitated_p_median_within_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",0,"Enumerate p new sites with capacities. Maximize served units then minimize cost."),
+            ("min_cost_assignment",", sites, capacities, demands, quantities",format!(", [{a}], [2], [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost",0,"Maximize served integer units, then minimize cost. NULL site marks unmet units."),
             ("min_cost_assignment_within",", sites, capacities, demands, quantities, radius",format!(", [{a}], [2], [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost",0,"Maximize served integer units, then minimize cost. NULL site marks unmet units."),
             ("p_center",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
             ("p_center_weighted",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
@@ -469,6 +471,16 @@ fn entries() -> Vec<Row> {
         "Maximize served integer units, then minimize cost. NULL site marks unmet units.",
         "SELECT * FROM petgraph_min_cost_assignment_within('[(1,2,1)]',[1],[2],[2],[3], 2);".into(),
     );
+    add(
+        "capacitated_p_median_exact",
+        "table",
+        "graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities",
+        "demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked",
+        "Enumerate p new sites with capacities. Maximize served units then minimize cost.",
+        "SELECT * FROM petgraph_capacitated_p_median_exact('[(1,2,1)]',[],[],[1],[2],1,[2],[3]);"
+            .into(),
+    );
+    add("capacitated_p_median_within_exact","table","graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius","demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked","Enumerate p new sites with capacities. Maximize served units then minimize cost.","SELECT * FROM petgraph_capacitated_p_median_within_exact('[(1,2,1)]',[],[],[1],[2],1,[2],[3], 2);".into());
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }

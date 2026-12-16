@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-141	141
+147	147
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1676,3 +1676,46 @@ statement error
 FROM petgraph_min_cost_assignment('[(1,2,1e308)]',[1],[3],[2],[3])
 ----
 total cost overflow
+
+query IIIIRRII
+SELECT demand,coalesce(site,-1),assigned,unmet,coalesce(unit_cost,-1),coalesce(total_cost,-1),is_new,combinations_checked FROM petgraph_capacitated_p_median_exact('[(1,10,1),(2,10,0),(3,10,2),(3,11,3)]',[1],[1],[2,3],[1,3],1,[10,11],[2,3]) ORDER BY demand,site NULLS LAST
+----
+10	1	1	0	1	1	0	2
+10	3	1	0	2	2	1	2
+11	3	2	0	3	6	1	2
+11	-1	0	1	-1	-1	0	2
+
+query IRI
+SELECT site,total_cost,combinations_checked FROM petgraph_capacitated_p_median_exact('[(1,3,1),(2,3,0.5)]',[],[],[1,2],[1,1],1,[3],[1])
+----
+2	0.5	2
+
+query I
+SELECT count(*) FROM petgraph_capacitated_p_median_within_exact('[(1,3,1),(2,3,1)]',[],[],[2,1],[1,1],1,[3],[2],0) WHERE demand IS NULL AND site=1 AND is_new=1 AND unit_cost IS NULL AND total_cost IS NULL
+----
+1
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[1],[1],[1],[2],1,[2],[3])
+----
+overlaps
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[],[],[1],[0],1,[2],[3])
+----
+positive candidate capacity
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[],[],[1],[1],2,[2],[3])
+----
+candidate count
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[],[],[1],[1],1,[2],[0])
+----
+positive demand
+
+statement error
+FROM petgraph_capacitated_p_median_within_exact('[(1,2)]',[],[],[1],[1],1,[2],[3],NULL)
+----
+NULL

@@ -165,3 +165,31 @@ except duckdb.Error as exc:
     assert "1000000 active" in str(exc), exc
 else:
     raise AssertionError("assignment pair limit ignored")
+# Each potential site can reach only its own pair at radius 3.
+# Three four-unit candidates win over the smaller candidates.
+cap = [1, 4, 2, 4, 3, 4, 1]
+rows = c.execute(
+    "from petgraph_capacitated_p_median_within_exact('@r',[0],[3],?,?,3,?,?,3)",
+    [seeds[1:], cap, targets, [2] * len(targets)],
+).fetchall()
+chosen = sorted({z[1] for z in rows if z[6]})
+assert chosen == [seeds[i] for i in (2, 4, 6)] and all(z[7] == 35 for z in rows)
+objective = (
+    sum(z[2] for z in rows),
+    sum(z[3] for z in rows),
+    sum(z[5] or 0 for z in rows),
+)
+assert objective == (3 + 3 * 4, 32 - 15, 7 + 3 * 10)
+print("million-edge capacitated", chosen, objective)
+for n, p, d, reason in [
+    (16, 8, 1, "10000 combinations"),
+    (10, 5, 8000, "10000000 pair evaluations"),
+]:
+    try:
+        c.execute(
+            f"from petgraph_capacitated_p_median_exact('@r',[],[],range({n})::integer[],repeat([1],{n}),{p},range({d})::integer[],repeat([1],{d}))"
+        ).fetchall()
+    except duckdb.Error as exc:
+        assert reason in str(exc), exc
+    else:
+        raise AssertionError("capacitated search limit ignored")

@@ -595,3 +595,31 @@ assert rows == [
     for i in range(5001)
 ]
 print("5001 integer assignment rows passed")
+plans = con.execute(
+    """select i,petgraph_capacitated_p_median_within_exact_varchar('@batch14',[],[],['杭州长字符串节点','1'],[2,1],1,['001'],[3],(i%3)::double) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(plans) == 5001
+for i, rows in plans:
+    assert len(rows) == 2
+    (selected,) = [z for z in rows if z["is_new"]]
+    (shortage,) = [z for z in rows if not z["is_new"]]
+    assert (
+        shortage["site"] is None
+        and shortage["demand"] == "001"
+        and shortage["unmet"] == (1 if i % 3 == 2 else 3)
+    )
+    assert all(z["combinations_checked"] == 2 for z in rows)
+    if i % 3 == 2:
+        assert (
+            selected["site"],
+            selected["demand"],
+            selected["assigned"],
+            selected["total_cost"],
+        ) == ("杭州长字符串节点", "001", 2, 4)
+    else:
+        assert (
+            selected["site"] == "1"
+            and selected["demand"] is None
+            and selected["total_cost"] is None
+        )
+print("5001 mixed capacitated plans passed")

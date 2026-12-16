@@ -1,5 +1,6 @@
 """Verify transportation feasibility and optimal objectives with NetworkX."""
 
+import itertools
 import random
 import sys
 from collections import Counter
@@ -13,6 +14,7 @@ c = duckdb.connect(config={"allow_unsigned_extensions": True})
 c.execute("LOAD '{}'".format(sys.argv[1].replace("'", "''")))
 rng = random.Random(1620)
 checks = shortages = splits = 0
+plans = idle = short = 0
 for trial in range(150):
     directed = trial % 2
     nodes = list(range(9))
@@ -91,4 +93,85 @@ for trial in range(150):
             checks += 1
             shortages += int(optimum[0] < sum(needs))
             splits += int(any(v > 1 for v in served.values()))
+            # Re-solve each independent choice of new sites on a separate network.
+            fixed = trial % 2
+            p = 1 + trial % 3
+            capacities = [max(1, v) for v in caps]
+            if not any(needs):
+                continue
+            options = []
+            for subset in itertools.combinations(sites[fixed:], p):
+                copy = net.copy()
+                active = set(sites[:fixed]).union(subset)
+                for pos, u in enumerate(sites):
+                    if u not in active:
+                        copy.remove_node(u)
+                        continue
+                    copy["start"][u]["capacity"] = capacities[pos]
+                    for v in copy[u]:
+                        copy[u][v]["capacity"] = capacities[pos]
+                ref = nx.max_flow_min_cost(copy, "start", "end")
+                options.append(
+                    (
+                        -sum(ref["start"].values()),
+                        nx.cost_of_flow(copy, ref) / 4,
+                        sorted(keys[u] for u in subset),
+                    )
+                )
+            neg, objective, winner = min(options)
+            op = (
+                "petgraph_capacitated_p_median"
+                + ("_within" if radius is not None else "")
+                + "_exact"
+                + suffix
+            )
+            args = [
+                params[0][:fixed],
+                capacities[:fixed],
+                params[0][fixed:],
+                capacities[fixed:],
+                p,
+                *params[2:],
+            ]
+            call = f"{op}('@alloc'," + ",".join("?" for _ in args) + ")"
+            sql = (
+                "select unnest(" + call + ",recursive:=true)"
+                if suffix
+                else "from " + call
+            )
+            rows = c.execute(sql, args).fetchall()
+            assert sorted({r[1] for r in rows if r[6]}) == winner, (op, rows, winner)
+            used.clear()
+            accounted.clear()
+            cost = 0
+            for demand, site, qty, unmet, unit, amount, new, checked in rows:
+                assert checked == len(options) and new == int(site in winner)
+                if demand is None:
+                    assert new and qty == unmet == 0 and unit is None and amount is None
+                    continue
+                v = keys.index(demand)
+                assert v in targets
+                accounted[v] += qty + unmet
+                if site is None:
+                    assert qty == 0 and unmet > 0 and unit is None and amount is None
+                else:
+                    u = keys.index(site)
+                    assert (new or u in sites[:fixed]) and qty > 0 and unmet == 0
+                    assert (
+                        unit == dist[u][v] / 4
+                        and amount == unit * qty
+                        and (radius is None or unit <= radius)
+                    )
+                    used[u] += qty
+                    cost += amount
+            assert [accounted[v] for v in targets] == needs
+            assert all(used[u] <= capacities[i] for i, u in enumerate(sites))
+            assert (sum(used.values()), cost) == (-neg, objective)
+            assert sorted(r[1] for r in rows if r[0] is None) == [
+                x for x in winner if not used[keys.index(x)]
+            ]
+            plans += 1
+            idle += int(any(r[0] is None for r in rows))
+            short += int(-neg < sum(needs))
+print("capacitated plans", plans, "with idle sites", idle, "with unmet", short)
 print("assignment plans", checks, "with unmet", shortages, "with split service", splits)

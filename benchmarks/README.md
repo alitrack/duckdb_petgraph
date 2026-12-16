@@ -397,3 +397,18 @@ shipments and shortfalls and rejected an oversized assignment.
 
 The second scenario serves fewer units. The smaller bill alone cannot show
 an efficiency gain. These checks measure correctness only.
+
+## Capacitated site selection
+
+`check_assignment.py` also enumerates candidate subsets and solves separate
+NetworkX flow networks. The 1,800 cases check original-ID tie order, selected
+facilities, idle rows, capacities, unit costs, demand balance, global maximum
+service and minimum cost. On DuckDB 2.0.1, 330 cases included idle sites and
+1,515 had shortages. Categories overlap.
+
+`check_service.py` uses the million-edge ring with one fixed site, seven
+candidates, three additions, 16 demand nodes and radius 3. Each site can reach
+only its local demand pair. On DuckDB 1.5.6 and 2.0.1 the solver examined 35
+subsets and opened 125000, 250000 and 375000. It served 15 units with 17 unmet
+at shipment cost 37. The script checks both search budget errors. This is a
+correctness check with a small candidate set.
