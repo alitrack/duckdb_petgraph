@@ -1,5 +1,6 @@
 """Validate a million-edge ring using its eight identical service regions."""
 
+import itertools
 import sys
 from pathlib import Path
 
@@ -60,3 +61,36 @@ assert weighted == [
     (3, seeds[5], 1, 6, 4, 22),
 ]
 print("million-edge location plans passed", plans, weighted)
+# Eight demand nodes and a fixed center at zero. Each block costs 6250 * 3.
+weights = list(range(1, 9))
+median = c.execute(
+    f"from petgraph_p_median_weighted('@r',[0],{seeds},3,{seeds},{weights}) order by site"
+).fetchall()
+
+
+def ring_cost(sites):
+    return sum(
+        weights[i] * min((i - j) % 8 for j in (0, *sites)) * 18750 for i in range(8)
+    )
+
+
+selected = tuple(row[0] // 62500 for row in median)
+assert len(set(selected)) == 3 and 0 not in selected
+assert all(row[2] == ring_cost(selected) for row in median)
+assert all(
+    ring_cost(selected) <= ring_cost((set(selected) - {i}) | {j})
+    for i in selected
+    for j in set(range(1, 8)) - set(selected)
+)
+print(
+    "million-edge median",
+    median,
+    "optimum",
+    min(map(ring_cost, itertools.combinations(range(1, 8), 3))),
+)
+try:
+    c.execute("from petgraph_p_median('@r',[],range(68)::integer[],1)").fetchall()
+except duckdb.Error as exc:
+    assert "matrix exceeds 256 MiB" in str(exc), exc
+else:
+    raise AssertionError("matrix limit was ignored")

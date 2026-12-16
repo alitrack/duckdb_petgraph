@@ -1,5 +1,5 @@
 //! One registry read pins both graph and dictionary until all strings have been copied.
-use super::super::routes::{location, service};
+use super::super::routes::{location, median, service};
 use super::super::{
     community, edge_lists, grouped, pagerank, source, CachedGraph, StoredGraph, GRAPH_REGISTRY,
     PATH_WEIGHT_ERROR,
@@ -51,6 +51,8 @@ impl Dictionary {
 }
 const MULTI: u8 = 8;
 const OD: u8 = 9;
+const MEDIAN: u8 = 17;
+const WMEDIAN: u8 = 18;
 const LOCATE: u8 = 15;
 const WEIGHTED: u8 = 16;
 const COVER: u8 = 13;
@@ -91,6 +93,24 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
+    let median_fn = |name, weighted| {
+        let mut f = builder(name)
+            .param_logical(LogicalType::list(id))
+            .param_logical(LogicalType::list(id))
+            .param(Integer);
+        if weighted {
+            f = f
+                .param_logical(LogicalType::list(id))
+                .param_logical(LogicalType::list(Double));
+        }
+        f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
+            &median::columns(id),
+        )))
+    };
+    unsafe {
+        reg.register_scalar(median_fn("p_median", false).function(read::<TEXT, MEDIAN>))?;
+        reg.register_scalar(median_fn("p_median_weighted", true).function(read::<TEXT, WMEDIAN>))?;
+    }
     let locate_fn = |name, weighted| {
         let mut f = builder(name)
             .param_logical(LogicalType::list(id))
@@ -243,7 +263,17 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
     }
     if matches!(
         OP,
-        MULTI | OD | WITHIN | TOP | BOUNDED_TOP | COVER | IMPACT | LOCATE | WEIGHTED
+        MULTI
+            | OD
+            | WITHIN
+            | TOP
+            | BOUNDED_TOP
+            | COVER
+            | IMPACT
+            | LOCATE
+            | WEIGHTED
+            | MEDIAN
+            | WMEDIAN
     ) {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
     }
@@ -356,6 +386,7 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     graphs: &[StoredGraph],
     args: &[VectorReader],
 ) -> Result<(), String> {
+    let mut medians = Vec::new();
     let mut plans = Vec::new();
     let mut reports = Vec::new();
     let mut total = 0usize;
@@ -387,9 +418,11 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
-        if matches!(OP, LOCATE | WEIGHTED) {
-            let demand = if OP == WEIGHTED {
-                let v = duckdb_data_chunk_get_vector(input, 6);
+        if matches!(OP, LOCATE | WEIGHTED | MEDIAN | WMEDIAN) {
+            let median = matches!(OP, MEDIAN | WMEDIAN);
+            let col = if median { 4 } else { 5 };
+            let demand = if matches!(OP, WEIGHTED | WMEDIAN) {
+                let v = duckdb_data_chunk_get_vector(input, col + 1);
                 let ent = &*duckdb_vector_get_data(v)
                     .cast::<duckdb_list_entry>()
                     .add(row);
@@ -407,10 +440,22 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     }
                     weights.push(child.read_f64(i));
                 }
-                Some((list(5)?, weights))
+                Some((list(col)?, weights))
             } else {
                 None
             };
+            if median {
+                let picks = graph
+                    .median(list(1)?, list(2)?, args[3].read_i32(row), demand)
+                    .map_err(|e| e.to_string())?;
+                let end = total
+                    .checked_add(picks.len())
+                    .ok_or("median output too large")?;
+                entry(output, row, total, end);
+                medians.push((dict, total, picks));
+                total = end;
+                continue;
+            }
             let plan = graph
                 .locate(
                     list(1)?,
@@ -484,6 +529,16 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             _ => unreachable!(),
         }
         entry(output, row, start, results.len());
+    }
+    if matches!(OP, MEDIAN | WMEDIAN) {
+        let child = resize(output, total)?;
+        let cols: [_; 4] = std::array::from_fn(|j| duckdb_struct_vector_get_child(child, j as _));
+        for (dict, start, plan) in medians {
+            for (i, pick) in plan.iter().enumerate() {
+                pick.write(&cols, start + i, |v, i, id| dict.key(id).write(v, i));
+            }
+        }
+        return Ok(());
     }
     if matches!(OP, LOCATE | WEIGHTED) {
         let child = resize(output, total)?;

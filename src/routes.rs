@@ -384,6 +384,8 @@ pub(super) fn radius() -> Result<TableFunctionBuilder, ExtensionError> {
 
 #[path = "location.rs"]
 pub(super) mod location;
+#[path = "median.rs"]
+pub(super) mod median;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
 #[path = "service.rs"]

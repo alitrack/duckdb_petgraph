@@ -543,3 +543,13 @@ for i, plan in plans:
     assert [p["site"] for p in plan] == ["1", "001"][: i % 3]
     assert [p["covered_weight"] for p in plan] == [2.0, 3.0][: i % 3]
 print("5001 mixed empty and nonempty location plans passed")
+medians = con.execute(
+    """select i,petgraph_p_median_weighted_varchar('@batch14',[],['001','杭州长字符串节点'],(1+i%2)::int,['001','杭州长字符串节点'],[1,2]) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(medians) == 5001
+for i, plan in medians:
+    assert [row["site"] for row in plan] == (
+        ["001", "杭州长字符串节点"] if i % 2 else ["杭州长字符串节点"]
+    )
+    assert all(row["total_cost"] == (0 if i % 2 else 2) for row in plan)
+print("5001 mixed median plans passed")

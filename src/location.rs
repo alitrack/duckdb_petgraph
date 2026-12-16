@@ -66,27 +66,7 @@ fn greedy<T: petgraph::EdgeType>(
         return Err(ExtensionError::new("expected finite nonnegative radius"));
     }
     let weighted = demand.is_some();
-    let mut remaining = if let Some((nodes, weights)) = demand {
-        if nodes.len() != weights.len() {
-            return Err(ExtensionError::new("demand length mismatch"));
-        }
-        let mut values = vec![0.; g.node_count()];
-        let mut seen = HashSet::new();
-        for (node, w) in nodes.into_iter().zip(weights) {
-            if !w.is_finite() || w < 0. {
-                return Err(ExtensionError::new(
-                    "demand requires finite nonnegative weights",
-                ));
-            }
-            if !seen.insert(node) {
-                return Err(ExtensionError::new("duplicate demand node"));
-            }
-            values[node.index()] = w;
-        }
-        values
-    } else {
-        vec![1.; g.node_count()]
-    };
+    let mut remaining = demand_values(g.node_count(), demand)?;
     if k == 0 {
         return Ok(Vec::new());
     }
@@ -229,4 +209,27 @@ pub(in super::super) fn table(weighted: bool) -> Result<TableFunctionBuilder, Ex
             Ok(())
         })
         .build()
+}
+pub(super) fn demand_values(size: usize, demand: Demand) -> Result<Vec<f64>, ExtensionError> {
+    Ok(if let Some((nodes, weights)) = demand {
+        if nodes.len() != weights.len() {
+            return Err(ExtensionError::new("demand length mismatch"));
+        }
+        let mut values = vec![0.; size];
+        let mut seen = HashSet::new();
+        for (node, w) in nodes.into_iter().zip(weights) {
+            if !w.is_finite() || w < 0. {
+                return Err(ExtensionError::new(
+                    "demand requires finite nonnegative weights",
+                ));
+            }
+            if !seen.insert(node) {
+                return Err(ExtensionError::new("duplicate demand node"));
+            }
+            values[node.index()] = w;
+        }
+        values
+    } else {
+        vec![1.; size]
+    })
 }

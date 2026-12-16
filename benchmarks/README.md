@@ -338,3 +338,19 @@ The heap uses previous marginal gains as upper bounds and repeats bounded
 searches when needed. It avoids storing a dense site-by-node matrix. Heavy
 overlap can force repeated searches. `check_service.py` also checks both
 modes on one million edges with one existing site and three additions.
+
+## P-median
+
+Run `python benchmarks/check_median.py EXTENSION`. Seed 1618 generates 300
+small connected multigraphs with a ring, alternating directed and undirected.
+NetworkX provides forward distances. The reference recomputes every greedy
+addition and single swap and enumerates all candidate subsets of size p.
+Across three ID types and two demand modes, all 1,800 results matched the
+reference on DuckDB 2.0.1. Swaps improved 94 plans. Six final plans exceeded
+the exhaustive minimum. Cases reuse graphs across modes.
+
+`check_service.py` checks the million-edge ring with eight weighted demands,
+one fixed site and three additions from seven candidates. Both DuckDB 1.5.6
+and 2.0.1 selected 187500, 312500 and 437500 at the exhaustive minimum of
+375000. A separate all-node request with 68 candidates verifies the matrix
+size error. These are correctness checks only.

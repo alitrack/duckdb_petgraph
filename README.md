@@ -524,6 +524,40 @@ Paths start at sites and include the radius boundary. Sites have no capacity
 limits. **Greedy choices can miss the global optimum.** See the
 [exhaustive checks](benchmarks/README.md#greedy-site-selection).
 
+### P-median facility location
+
+`petgraph_p_median(graph, existing, candidates, p)` selects exactly `p` new
+sites to minimize the sum of distances from the nearest open site to each
+node. Existing sites stay open and do not count toward `p`. Duplicate sites
+are ignored. Supply a positive `p` no larger than the number of distinct new
+candidates. Each graph node has unit demand by default.
+
+```sql
+FROM petgraph_p_median_weighted('[(1,10,3),(1,11,3),(2,10,0),(2,11,9),(3,10,9),(3,11,0)]',[],[3,2,1],2,[10,11],[1,1]) ORDER BY site;
+```
+
+The weighted form takes two extra lists, unique demand IDs and matching
+finite nonnegative weights. At least one weight must be positive. Only these
+positive demands contribute to the sum of weight times distance. The example
+returns sites 2 and 3. One swap lowers the objective from 3 to 0.
+`greedy_cost`, `total_cost` and `swaps` describe the whole plan and repeat on
+each new site row. Use `max(total_cost)` to extract one plan cost. Both names
+support `_bigint` and `_varchar` for matching named graphs via `SELECT
+unnest(..., recursive := true)`.
+
+Greedy addition and best single-site exchanges prioritize fewer unreachable
+positive demands, then lower cost. Ties use ascending site IDs (outgoing first
+for swaps). Strict improvements stop at a local optimum. `greedy_cost` can be
+infinite if the initial plan misses demand or overflows. The query fails if
+the final plan still misses demand or has nonfinite cost. A failed search does
+not establish infeasibility. Paths follow edge direction from facilities.
+There is no radius or capacity constraint.
+
+Each fixed and candidate site needs a forward shortest-path search. The
+candidate-by-positive-demand DOUBLE matrix is limited to 256 MiB per solve.
+The graph, search state and other allocations consume additional memory.
+See [verification](benchmarks/README.md#p-median).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,
