@@ -1103,6 +1103,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(routes::multi());
     reg!(routes::od());
     reg!(routes::radius());
+    reg!(routes::ranked::table(false));
+    reg!(routes::ranked::table(true));
     reg!(source::table("petgraph_jaccard", source::Task::Jaccard));
     reg!(source::table("petgraph_adamic_adar", source::Task::Adamic));
     edge_lists::register(reg)?;

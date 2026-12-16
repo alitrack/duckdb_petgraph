@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-87	87
+93	93
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -1271,3 +1271,99 @@ statement error
 FROM petgraph_od_distances('[(1,0),(0,3)]',[1,NULL,3],[1,2])
 ----
 NULL node
+
+query IIIR
+FROM petgraph_k_nearest_sources('[(2,3,1),(1,3,1),(1,3,4),(3,4,1),(9,9,1)]',[2,1,1],3) ORDER BY node,rank
+----
+1	1	1	0
+2	1	2	0
+3	1	1	1
+3	2	2	1
+4	1	1	2
+4	2	2	2
+
+query IIIR
+FROM petgraph_k_nearest_sources_within('[(2,1,0),(1,2,0),(2,3,2)]',[2,1],2147483647,0) ORDER BY node,rank
+----
+1	1	1	0
+1	2	2	0
+2	1	1	0
+2	2	2	0
+
+query I
+SELECT source FROM petgraph_k_nearest_sources('[(1,3,1),(2,3,0),(3,4,1e16)]',[2,1],1) WHERE node=4
+----
+1
+
+query I
+SELECT petgraph_cache_varchar([{src:'1',dst:'杭州',weight:2},{src:'001',dst:'杭州',weight:2}],'k15',0)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_k_nearest_sources_varchar('@k15',['1','001'],2),recursive:=true)) WHERE node='杭州' AND ((rank=1 AND source='001') OR (rank=2 AND source='1'))
+----
+2
+
+query I
+SELECT len(petgraph_k_nearest_sources_within_varchar('@k15',['杭州'],2,2))
+----
+3
+
+statement ok
+FROM petgraph_drop_graph('k15')
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2,1e308),(2,3,1e308)]',[1,2],2)
+----
+path cost overflow
+
+query I
+SELECT count(*) FROM petgraph_k_nearest_sources('[(1,2,1e308),(2,3,1e308)]',[1,2],1)
+----
+3
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[],1)
+----
+nonempty
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[1],0)
+----
+positive
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[1],-1)
+----
+positive
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[1],NULL)
+----
+NULL
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[NULL],2)
+----
+NULL
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[3],1)
+----
+not in graph
+
+statement error
+FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,NULL)
+----
+NULL
+
+statement error
+FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,'NaN'::DOUBLE)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,-1)
+----
+finite nonnegative

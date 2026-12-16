@@ -203,6 +203,7 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
             ], case
             requests += len(actual)
     print("NetworkX nearest nodes and OD requests passed", nodes, requests)
+    ranked_queries = ranked_rows = 0
     checked_nodes = checked_od = checked_radius = 0
     for case in range(60):
         directed = case % 2
@@ -246,6 +247,34 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
                 default=(math.inf, None),
             ), (case, z)
         checked_nodes += n
+        for k in [1, 2, 9]:
+            for bound in [None, 0.0, 0.3, 4.0]:
+                op = (
+                    "k_nearest_sources" if bound is None else "k_nearest_sources_within"
+                )
+                extra = "" if bound is None else f",{bound}"
+                result_row = c.execute(
+                    f"select petgraph_{op}_{suffix}('@typed14',?,{k}{extra})",
+                    [sources + sources[:1]],
+                ).fetchone()
+                assert result_row is not None
+                got_rows = sorted(
+                    (z["node"], z["rank"], z["source"], z["distance"])
+                    for z in result_row[0]
+                )
+                truth = []
+                for v in sorted(keys):
+                    eligible = sorted(
+                        (ref[u][v], u)
+                        for u in sources
+                        if v in ref[u] and (bound is None or ref[u][v] <= bound)
+                    )
+                    truth.extend(
+                        (v, i, u, d) for i, (d, u) in enumerate(eligible[:k], 1)
+                    )
+                assert got_rows == truth, (case, k, bound, got_rows, truth)
+                ranked_queries += 1
+                ranked_rows += len(truth)
         for a, b in [(keys, keys[:1] * n), (keys[:1] * n, keys)]:
             result_row = c.execute(
                 f"select petgraph_od_distances_{suffix}('@typed14',?,?)", [a, b]
@@ -279,3 +308,4 @@ if not (len(sys.argv) > 2 and sys.argv[2] == "--integer-only"):
         checked_od,
         checked_radius,
     )
+    print("NetworkX ranked source queries and rows", ranked_queries, ranked_rows)

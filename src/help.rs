@@ -146,6 +146,22 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
+                "k_nearest_sources",
+                ", sources, k",
+                format!(", [{a},{b}], 2"),
+                "node, rank, source, distance",
+                0,
+                "Rank distinct reachable sources by distance and ID.",
+            ),
+            (
+                "k_nearest_sources_within",
+                ", sources, k, radius",
+                format!(", [{a},{b}], 2, 2"),
+                "node, rank, source, distance",
+                1,
+                "Rank sources within the inclusive radius.",
+            ),
+            (
                 "multi_source_dijkstra",
                 ", sources",
                 format!(", [{a},{b}]"),
@@ -298,6 +314,22 @@ fn entries() -> Vec<Row> {
         "node, distance",
         "Reachable nodes up to and including the cost limit.",
         "SELECT * FROM petgraph_within_distance('[(1,2,3)]',1,3);".into(),
+    );
+    add(
+        "k_nearest_sources",
+        "table",
+        "graph, sources, k",
+        "node, rank, source, distance",
+        "Up to k reachable sources per node, ordered by cost then ID.",
+        "SELECT * FROM petgraph_k_nearest_sources('[(1,3,2),(2,3,1)]',[1,2],2);".into(),
+    );
+    add(
+        "k_nearest_sources_within",
+        "table",
+        "graph, sources, k, radius",
+        "node, rank, source, distance",
+        "Rank distinct sources up to the inclusive cost limit.",
+        "SELECT * FROM petgraph_k_nearest_sources_within('[(1,3,2),(2,3,1)]',[1,2],2,1);".into(),
     );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows

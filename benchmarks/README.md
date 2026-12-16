@@ -277,3 +277,27 @@ Each radius has one warm-up pair (trial -1), then six alternating pairs.
 
 The bounded query stores its qualifying rows before output. The full scan won
 when all nodes qualified. The crossover depends on graph structure and costs.
+
+## Ranked sources
+
+Run `taskset -c 6 python benchmarks/ranked.py EXTENSION` with assertions enabled.
+[Raw samples](ranked_samples.jsonl) cover four rotating cases in each of four
+rounds, each in a fresh Linux process with DuckDB 2.0.1 and one thread. The
+million-edge directed ring uses eight sources spaced 62,500 nodes apart. The
+first ranked query after graph construction includes SQL row counting and
+checks every source and distance by the ring formula. Each process separately
+checks uniqueness of `(node, rank)` after timing and peak sampling. A radius of
+`-1` in the measurements denotes the unbounded function.
+
+| K | Radius | Rows | Median ms | Build peak MiB | Query peak MiB |
+|---:|---:|---:|---:|---:|---:|
+| 1 | All | 500,000 | 70.05 | 107.60 | 134.42 |
+| 3 | All | 1,500,000 | 189.80 | 107.66 | 149.74 |
+| 8 | All | 4,000,000 | 495.97 | 107.64 | 188.00 |
+| 3 | 30 | 616 | 8.39 | 107.62 | 120.03 |
+
+Both peaks are median process high-water marks through the indicated stage,
+including Python, the graph, DuckDB and query state. The radius case returns
+fewer rows, so its latency measures a different request. Results apply to
+INTEGER IDs on this graph. The search uses a shared queue for exact integer
+costs. Rounded costs may require one traversal per distinct source.

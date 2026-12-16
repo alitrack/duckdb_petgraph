@@ -50,6 +50,8 @@ impl Dictionary {
 }
 const MULTI: u8 = 8;
 const OD: u8 = 9;
+const TOP: u8 = 11;
+const BOUNDED_TOP: u8 = 12;
 const WITHIN: u8 = 10;
 const EDGES: u8 = 4;
 const SCC: u8 = 5;
@@ -71,7 +73,31 @@ pub(super) fn register<const TEXT: bool>(
     let output = |metric, ty| {
         LogicalType::list_from_logical(&LogicalType::struct_type(&[("node", id), (metric, ty)]))
     };
+    let ranked = |name| {
+        builder(name)
+            .param_logical(LogicalType::list(id))
+            .param(Integer)
+    };
+    let ranked_output = || {
+        LogicalType::list_from_logical(&LogicalType::struct_type(&[
+            ("node", id),
+            ("rank", Integer),
+            ("source", id),
+            ("distance", Double),
+        ]))
+    };
     unsafe {
+        reg.register_scalar(
+            ranked("k_nearest_sources")
+                .returns_logical(ranked_output())
+                .function(read::<TEXT, TOP>),
+        )?;
+        reg.register_scalar(
+            ranked("k_nearest_sources_within")
+                .param(Double)
+                .returns_logical(ranked_output())
+                .function(read::<TEXT, BOUNDED_TOP>),
+        )?;
         reg.register_scalar(
             builder("multi_source_dijkstra")
                 .param_logical(LogicalType::list(id))
@@ -175,7 +201,7 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
         }
         graphs.push(snapshot::<TEXT>(args[0].read_str(row))?);
     }
-    if OP == MULTI || OP == OD || OP == WITHIN {
+    if matches!(OP, MULTI | OD | WITHIN | TOP | BOUNDED_TOP) {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
     }
     let mut triples = Vec::new();
@@ -316,6 +342,15 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 .collect()
         };
         match OP {
+            TOP | BOUNDED_TOP => {
+                let radius = (OP == BOUNDED_TOP).then(|| args[3].read_f64(row));
+                for (node, rank, source, d) in graph
+                    .ranked(list(1)?, args[2].read_i32(row), radius)
+                    .map_err(|e| e.to_string())?
+                {
+                    results.push((i64::from(rank), dict.key(node), Some(dict.key(source)), d));
+                }
+            }
             MULTI => {
                 let state = graph.nearest(&list(1)?).map_err(|e| e.to_string())?;
                 for (i, d) in state.costs.into_iter().enumerate() {
@@ -357,9 +392,13 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     }
     let field = |i| duckdb_struct_vector_get_child(child, i);
     let a = field(u64::from(OP == OD));
-    let b = field(if OP == OD { 2 } else { 1 });
+    let b = field(if matches!(OP, OD | TOP | BOUNDED_TOP) {
+        2
+    } else {
+        1
+    });
     let values = duckdb_vector_get_data(field(match OP {
-        OD => 3,
+        OD | TOP | BOUNDED_TOP => 3,
         MULTI => 2,
         _ => 1,
     }))
@@ -370,6 +409,9 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
     for (i, (request, node, other, d)) in results.into_iter().enumerate() {
         if OP == OD {
             *duckdb_vector_get_data(field(0)).cast::<i64>().add(i) = request;
+        }
+        if matches!(OP, TOP | BOUNDED_TOP) {
+            *duckdb_vector_get_data(field(1)).cast::<i32>().add(i) = request as i32;
         }
         node.write(a, i);
         if OP == MULTI {

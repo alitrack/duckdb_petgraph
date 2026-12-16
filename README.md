@@ -415,6 +415,45 @@ SELECT unnest(petgraph_multi_source_dijkstra_varchar('@stations',['1','001']),re
 Here the undirected trips cost 2 and 4. Both sources are two units from 杭州,
 so `001` wins the tie. Use `ORDER BY` when result order matters.
 
+### Ranked sources
+
+`petgraph_k_nearest_sources(graph, sources, k)` returns `node, rank, source,
+distance`. It follows edges **from each source to the node**. Reverse the input
+edges for trips from a node to a facility on a directed network. For a finite,
+nonnegative inclusive radius, use `petgraph_k_nearest_sources_within(graph,
+sources, k, radius)`.
+
+```sql
+SELECT * FROM petgraph_k_nearest_sources_within(
+    '[(101,201,3.5),(102,201,8.1),(103,201,5.2),(104,201,5.2)]',
+    [104,102,101,103,101], 3, 5.2
+) WHERE node=201 ORDER BY rank;
+```
+
+For node 201 this returns 101, 103 and 104 in rank order. Equal costs use ascending
+source ID. Each distinct source occupies at most one rank, including itself at
+cost zero when it qualifies. Ranks start at one. Supply a positive INTEGER K and
+a nonempty list of existing source IDs. Nodes with no qualifying source produce
+no rows. A selected distance that overflows DOUBLE raises an error.
+
+Both INTEGER table functions accept directed inline edges or named graphs of
+either direction. Append `_bigint` or `_varchar` to either name for a named
+business-ID graph. Expand the returned list as in this example using `@stations`
+from the previous section.
+
+```sql
+SELECT * FROM (
+    SELECT unnest(petgraph_k_nearest_sources_varchar('@stations',['1','001'],2),
+              recursive := true)
+) ORDER BY node, rank;
+```
+
+The search stores a vector header per node and grows ranking entries on demand
+up to the smaller of K and the distinct source count. The frontier can hold
+additional candidates. The integer scan emits chunks after computing rankings.
+Typed functions also materialize list results. A SQL `LIMIT` does not bound the
+search. Use the radius argument for local coverage. See [measurements](benchmarks/README.md#ranked-sources).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

@@ -381,3 +381,6 @@ pub(super) fn radius() -> Result<TableFunctionBuilder, ExtensionError> {
         })
         .build()
 }
+
+#[path = "ranked.rs"]
+pub(super) mod ranked;

@@ -500,3 +500,14 @@ for i, nearest, od, within in rows:
             2 if seed == "001" else float("inf")
         )
 print("5001 mixed typed route rows passed")
+rows = con.execute(
+    """select i,petgraph_k_nearest_sources_within_varchar('@batch14',['001','杭州长字符串节点','001'],if(i%2=0,1,2),if(i%3=0,0,2)) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(rows) == 5001
+for i, group in rows:
+    assert len(group) == (4 if i % 2 and i % 3 else 2)
+    for z in group:
+        assert (z["node"] == z["source"] and z["distance"] == 0 and z["rank"] == 1) or (
+            z["node"] != z["source"] and z["distance"] == 2 and z["rank"] == 2
+        )
+print("5001 mixed K and radius rows passed")
