@@ -436,6 +436,8 @@ struct PrState { data: Vec<(i32, f64)>, offset: usize }
 mod pagerank;
 #[path = "edge_lists.rs"]
 mod edge_lists;
+#[path = "source.rs"]
+mod source;
 
 fn build_petgraph_pagerank() -> Result<TableFunctionBuilder, ExtensionError> {
     TableFunctionBuilder::new("petgraph_pagerank")
@@ -1135,6 +1137,10 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(build_petgraph_shortest_path());
     reg!(build_petgraph_connected_components());
     reg!(build_petgraph_pagerank());
+    reg!(source::table("petgraph_personalized_pagerank", source::Task::Personal));
+    reg!(source::table("petgraph_dijkstra", source::Task::Distance));
+    reg!(source::table("petgraph_jaccard", source::Task::Jaccard));
+    reg!(source::table("petgraph_adamic_adar", source::Task::Adamic));
     edge_lists::register(reg)?;
     reg!(build_petgraph_betweenness_centrality());
     reg!(build_petgraph_scc());

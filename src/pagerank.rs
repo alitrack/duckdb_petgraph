@@ -6,6 +6,16 @@ pub(super) fn scores(
     alpha: f64,
     iterations: i32,
 ) -> Result<Vec<(i32, f64)>, &'static str> {
+    compute(g, ids, alpha, iterations, None)
+}
+
+pub(super) fn compute(
+    g: &DiGraph<(), f64>,
+    ids: &HashMap<NodeIndex, i32>,
+    alpha: f64,
+    iterations: i32,
+    seed: Option<NodeIndex>,
+) -> Result<Vec<(i32, f64)>, &'static str> {
     if !(0.0..=1.0).contains(&alpha) || iterations < 1 {
         return Err("expected alpha in [0,1] and positive iterations");
     }
@@ -23,6 +33,10 @@ pub(super) fn scores(
         }
     }
     let mut rank = vec![1.0 / n as f64; n];
+    if let Some(s) = seed {
+        rank.fill(0.0);
+        rank[s.index()] = 1.0;
+    }
     let mut next = vec![0.0; n];
     for _ in 0..iterations {
         let dangling: f64 = rank
@@ -31,7 +45,13 @@ pub(super) fn scores(
             .filter(|(_, w)| **w == 0.0)
             .map(|(r, _)| *r)
             .sum();
-        next.fill(((1.0 - alpha) + alpha * dangling) / n as f64);
+        let restart = (1.0 - alpha) + alpha * dangling;
+        if let Some(s) = seed {
+            next.fill(0.0);
+            next[s.index()] = restart;
+        } else {
+            next.fill(restart / n as f64);
+        }
         for edge in g.raw_edges() {
             if edge.weight > 0.0 {
                 let src = edge.source().index();

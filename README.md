@@ -69,12 +69,16 @@ SELECT * FROM petgraph_build_graph(
 
 ### Grouped graph algorithms
 
-Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all four
+Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all eight
 scalar functions. Each returns a list of records. An empty or NULL list returns
 `[]`, so `unnest` emits no rows for that group. NULL edge records or fields are errors.
 
 | Function | Record fields | Semantics |
 |---|---|---|
+| `petgraph_personalized_pagerank_list(edges, seed, alpha, iterations)` | `node, score` | Directed, single seed |
+| `petgraph_dijkstra_list(edges, source)` | `node, distance` | Directed, weighted |
+| `petgraph_jaccard_list(edges, source)` | `node, score` | Undirected neighbor overlap |
+| `petgraph_adamic_adar_list(edges, source)` | `node, score` | Undirected, degree-discounted overlap |
 | `petgraph_pagerank_list(edges, alpha, iterations)` | `node, score` | Directed, weighted |
 | `petgraph_shortest_path_list(edges, source, target)` | `path, weight` | Directed, one record per nonempty graph |
 | `petgraph_scc_list(edges)` | `node, scc_id` | Directed connectivity, ignores weights |
@@ -107,6 +111,39 @@ The algorithm contracts communities between levels and raises an error if a leve
 fails to converge in 100 passes. These changes can alter earlier community results.
 The legacy named interface still expects a directed graph. Component and community
 IDs are local to a graph. Order the input list consistently for reproducible tie breaks.
+
+### Source-based analytics
+
+Pass inline edges or a named graph to the table functions below. For grouped SQL,
+append `_list` to the function name and pass an edge list as the first argument.
+Each nonempty graph must contain the specified source node.
+
+| Table function | Columns | Interpretation |
+|---|---|---|
+| `petgraph_personalized_pagerank(graph, seed, alpha, iterations)` | `node, score` | Single-seed directed weighted ranking. Initial mass, restart and dangling mass all go to the seed. |
+| `petgraph_dijkstra(graph, source)` | `node, distance` | Directed minimum cost to every node, including infinity for unreachable nodes. Requires finite nonnegative weights. |
+| `petgraph_jaccard(graph, source)` | `node, score` | Common neighbors divided by the size of the neighborhood union. |
+| `petgraph_adamic_adar(graph, source)` | `node, score` | Sum of `1 / ln(degree)` over common neighbors. |
+
+Both link predictors return only two-hop candidates, excluding the source and its
+existing neighbors. They use undirected adjacency, ignore weights and self-loops,
+and count duplicate or reciprocal edges once. Both accept directed or undirected
+cached graphs. For a consistent result order in SQL, add an explicit `ORDER BY`.
+
+```sql
+SELECT * FROM petgraph_build_graph('routes', '[(1,2,2),(2,3,3),(1,3,10),(3,4,1)]', 1);
+SELECT * FROM petgraph_dijkstra('@routes', 1) ORDER BY node;
+SELECT * FROM petgraph_personalized_pagerank('@routes', 1, 0.85, 100) ORDER BY score DESC;
+SELECT * FROM petgraph_jaccard('@routes', 1);
+SELECT * FROM petgraph_adamic_adar('@routes', 1);
+SELECT * FROM petgraph_drop_graph('routes');
+
+SELECT network, unnest(petgraph_dijkstra_list(
+    list({src:a, dst:b, weight:w}), origin
+), recursive := true)
+FROM (VALUES ('A',1,1,2,2),('A',1,2,3,3),('B',7,7,8,9)) e(network,origin,a,b,w)
+GROUP BY network, origin;
+```
 
 ## SQL API
 

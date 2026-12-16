@@ -1,3 +1,4 @@
+use super::source::Task;
 use super::{build_digraph, pagerank, DiGraph, HashMap, NodeIndex};
 use libduckdb_sys::*;
 use quack_rs::prelude::*;
@@ -41,6 +42,7 @@ pub(super) fn components(g: &DiGraph<(), f64>, rev: &HashMap<NodeIndex, i32>) ->
 
 #[derive(Clone, Copy)]
 enum Algorithm {
+    Source(Task),
     Rank,
     Path,
     Scc,
@@ -62,6 +64,41 @@ pub(super) fn register(reg: &impl Registrar) -> Result<(), ExtensionError> {
     };
     use TypeId::{Double, Integer, Varchar};
     unsafe {
+        reg.register_scalar(
+            function("petgraph_dijkstra_list")
+                .param(Integer)
+                .returns_logical(output(
+                    ("node", Integer),
+                    (Task::Distance.value_name(), Double),
+                ))
+                .function(dijkstra),
+        )?;
+        reg.register_scalar(
+            function("petgraph_jaccard_list")
+                .param(Integer)
+                .returns_logical(output(
+                    ("node", Integer),
+                    (Task::Jaccard.value_name(), Double),
+                ))
+                .function(jaccard),
+        )?;
+        reg.register_scalar(
+            function("petgraph_adamic_adar_list")
+                .param(Integer)
+                .returns_logical(output(
+                    ("node", Integer),
+                    (Task::Adamic.value_name(), Double),
+                ))
+                .function(adamic_adar),
+        )?;
+        reg.register_scalar(
+            function("petgraph_personalized_pagerank_list")
+                .param(Integer)
+                .param(Double)
+                .param(Integer)
+                .returns_logical(output(("node", Integer), ("score", Double)))
+                .function(personal),
+        )?;
         reg.register_scalar(
             function("petgraph_louvain_list")
                 .returns_logical(output(("node", Integer), ("community_id", Integer)))
@@ -91,14 +128,13 @@ pub(super) fn register(reg: &impl Registrar) -> Result<(), ExtensionError> {
 }
 
 macro_rules! callback {
-    ($name:ident,$algorithm:ident) => {
+    ($name:ident, $algorithm:expr) => {
         unsafe extern "C" fn $name(
             info: duckdb_function_info,
             input: duckdb_data_chunk,
             output: duckdb_vector,
         ) {
-            let result =
-                std::panic::catch_unwind(|| evaluate(Algorithm::$algorithm, input, output));
+            let result = std::panic::catch_unwind(|| evaluate($algorithm, input, output));
             if let Err(msg) = result.unwrap_or_else(|_| Err("graph evaluation failed".into())) {
                 let error = std::ffi::CString::new(msg).unwrap_or_default();
                 duckdb_scalar_function_set_error(info, error.as_ptr());
@@ -106,10 +142,14 @@ macro_rules! callback {
         }
     };
 }
-callback!(louvain, Louvain);
-callback!(scc, Scc);
-callback!(rank, Rank);
-callback!(path, Path);
+callback!(louvain, Algorithm::Louvain);
+callback!(scc, Algorithm::Scc);
+callback!(dijkstra, Algorithm::Source(Task::Distance));
+callback!(jaccard, Algorithm::Source(Task::Jaccard));
+callback!(adamic_adar, Algorithm::Source(Task::Adamic));
+callback!(personal, Algorithm::Source(Task::Personal));
+callback!(rank, Algorithm::Rank);
+callback!(path, Algorithm::Path);
 
 // DuckDB flattens scalar inputs. LIST offsets address the shared STRUCT child.
 unsafe fn evaluate(
@@ -120,12 +160,13 @@ unsafe fn evaluate(
     let lists = duckdb_data_chunk_get_vector(input, 0);
     let entries = duckdb_vector_get_data(lists).cast::<duckdb_list_entry>();
     let valid = VectorReader::new(input, 0);
-    let args = match kind {
-        Algorithm::Scc | Algorithm::Louvain => None,
-        Algorithm::Rank | Algorithm::Path => {
-            Some((VectorReader::new(input, 1), VectorReader::new(input, 2)))
-        }
+    let count = match kind {
+        Algorithm::Scc | Algorithm::Louvain => 0,
+        Algorithm::Rank | Algorithm::Path => 2,
+        Algorithm::Source(Task::Personal) => 3,
+        Algorithm::Source(_) => 1,
     };
+    let args: Vec<_> = (1..=count).map(|i| VectorReader::new(input, i)).collect();
     let len = duckdb_list_vector_get_size(lists) as usize;
     let child = duckdb_list_vector_get_child(lists);
     let rows = VectorReader::from_vector(child, len);
@@ -136,10 +177,8 @@ unsafe fn evaluate(
     let mut paths = Vec::new();
     let mut total = 0;
     for row in 0..valid.row_count() {
-        if let Some((a, b)) = &args {
-            if !a.is_valid(row) || !b.is_valid(row) {
-                return Err("NULL graph parameter".into());
-            }
+        if args.iter().any(|a| !a.is_valid(row)) {
+            return Err("NULL graph parameter".into());
         }
         let mut edges = Vec::new();
         // LIST on an empty aggregate is NULL.
@@ -160,6 +199,18 @@ unsafe fn evaluate(
         }
         let (graph, ids, rev) = build_digraph(&edges);
         let end = match kind {
+            Algorithm::Source(task) => {
+                let params = if task == Task::Personal {
+                    Some((args[1].read_f64(row), args[2].read_i32(row)))
+                } else {
+                    None
+                };
+                if task == Task::Distance && !super::valid_path_weights(&graph) {
+                    return Err(super::PATH_WEIGHT_ERROR.into());
+                }
+                ranks.extend(task.calculate(&graph, &ids, &rev, args[0].read_i32(row), params)?);
+                ranks.len()
+            }
             Algorithm::Louvain => {
                 labels.extend(super::community::communities(&graph, &rev)?);
                 labels.len()
@@ -169,7 +220,7 @@ unsafe fn evaluate(
                 labels.len()
             }
             Algorithm::Rank => {
-                let (a, b) = args.as_ref().unwrap();
+                let (a, b) = (&args[0], &args[1]);
                 ranks.extend(pagerank::scores(
                     &graph,
                     &rev,
@@ -179,7 +230,7 @@ unsafe fn evaluate(
                 ranks.len()
             }
             Algorithm::Path => {
-                let (a, b) = args.as_ref().unwrap();
+                let (a, b) = (&args[0], &args[1]);
                 if !edges.is_empty() {
                     if !super::valid_path_weights(&graph) {
                         return Err(super::PATH_WEIGHT_ERROR.into());
@@ -214,7 +265,7 @@ unsafe fn evaluate(
     let second = duckdb_struct_vector_get_child(child, 1);
     match kind {
         Algorithm::Louvain | Algorithm::Scc => write_pairs(first, second, labels),
-        Algorithm::Rank => write_pairs(first, second, ranks),
+        Algorithm::Source(_) | Algorithm::Rank => write_pairs(first, second, ranks),
         Algorithm::Path => {
             let weights = duckdb_vector_get_data(second).cast::<f64>();
             for (i, (text, w)) in paths.into_iter().enumerate() {
