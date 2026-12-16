@@ -1,0 +1,146 @@
+{
+  "duckdb": "2.0.1",
+  "sha256": "72fdc28bd0b9b4adfb14381dda561e739cee0cb6a8d3b457b1f743e50c66f8f0",
+  "samples": [
+    {
+      "pair": 0,
+      "arm": "legacy",
+      "aggregate": 16.407879,
+      "build": 51.799014,
+      "first": 59.217783
+    },
+    {
+      "pair": 0,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 3.98906,
+      "first": 11.754878
+    },
+    {
+      "pair": 1,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 4.128668,
+      "first": 11.489136
+    },
+    {
+      "pair": 1,
+      "arm": "legacy",
+      "aggregate": 13.008604,
+      "build": 47.442005,
+      "first": 55.311774
+    },
+    {
+      "pair": 2,
+      "arm": "legacy",
+      "aggregate": 14.032795,
+      "build": 50.120414,
+      "first": 57.212666
+    },
+    {
+      "pair": 2,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 4.322084,
+      "first": 11.491978
+    },
+    {
+      "pair": 3,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 3.783818,
+      "first": 12.07452
+    },
+    {
+      "pair": 3,
+      "arm": "legacy",
+      "aggregate": 12.925829,
+      "build": 49.056622,
+      "first": 56.021366
+    },
+    {
+      "pair": 4,
+      "arm": "legacy",
+      "aggregate": 14.156179,
+      "build": 48.583255,
+      "first": 55.322682
+    },
+    {
+      "pair": 4,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 4.421818,
+      "first": 10.967003
+    },
+    {
+      "pair": 5,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 3.763926,
+      "first": 10.370161
+    },
+    {
+      "pair": 5,
+      "arm": "legacy",
+      "aggregate": 12.917395,
+      "build": 47.524321,
+      "first": 54.007723
+    },
+    {
+      "pair": 6,
+      "arm": "legacy",
+      "aggregate": 14.680237,
+      "build": 50.25553,
+      "first": 56.712257
+    },
+    {
+      "pair": 6,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 4.407517,
+      "first": 10.974428
+    },
+    {
+      "pair": 7,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 4.17771,
+      "first": 10.462378
+    },
+    {
+      "pair": 7,
+      "arm": "legacy",
+      "aggregate": 12.890629,
+      "build": 47.84598,
+      "first": 54.359632
+    },
+    {
+      "pair": 8,
+      "arm": "legacy",
+      "aggregate": 14.076979,
+      "build": 49.771163,
+      "first": 56.289857
+    },
+    {
+      "pair": 8,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 4.389185,
+      "first": 10.84362
+    },
+    {
+      "pair": 9,
+      "arm": "cache",
+      "aggregate": null,
+      "build": 3.799401,
+      "first": 10.557894
+    },
+    {
+      "pair": 9,
+      "arm": "legacy",
+      "aggregate": 13.05572,
+      "build": 48.878147,
+      "first": 55.413523
+    }
+  ]
+}

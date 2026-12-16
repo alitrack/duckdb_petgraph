@@ -100,6 +100,14 @@ fn entries() -> Vec<Row> {
         add(&format!("{name}_list"),"scalar",&format!("edges{args}"),columns,description,format!("SELECT unnest(petgraph_{name}_list({edges}{params}), recursive := true) FROM {source};"));
     }
  }
+    add(
+        "cache",
+        "scalar",
+        "edges, name, directed",
+        "INTEGER",
+        "Replace a process-local graph and return its edge count.",
+        "SELECT petgraph_cache([{src:1,dst:2,weight:1}], 'demo', 1);".into(),
+    );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows
 }

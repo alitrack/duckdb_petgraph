@@ -112,3 +112,38 @@ for name in (
                 {1, i + 2} if i % 4 == 2 else {1, i + 2, i + 3}
             )
 print("11 grouped functions x 5000 mixed lists passed")
+
+for i in range(3):
+    assert con.execute(
+        "select petgraph_cache([{src:1,dst:2,weight:1}], 'repeat', 1)"
+    ).fetchone() == (1,)
+    assert con.execute("from petgraph_drop_graph('repeat')").fetchone() == ("repeat", 1)
+assert con.execute(
+    "select petgraph_cache(list({src:i::int,dst:(i+1)::int,weight:1}),'chain',1) from range(100000) t(i)"
+).fetchone() == (100000,)
+assert con.execute("from petgraph_is_cyclic('@chain')").fetchone() == (0,)
+assert con.execute(
+    "select count(*) from petgraph_eigenvector_centrality('@chain',2,1e-9)"
+).fetchone() == (100001,)
+assert con.execute(
+    "select sum(petgraph_cache([{src:i::int,dst:(i+1)::int,weight:1}], 'batch_'||i, 0)) from range(3000) t(i)"
+).fetchone() == (3000,)
+assert con.execute(
+    "select count(*) from petgraph_list_graphs() where starts_with(name,'batch_') and directed=0 and nodes=2 and edges=1"
+).fetchone() == (3000,)
+assert con.execute("from petgraph_edges('@batch_2048')").fetchall() == [(2048, 2049, 1)]
+for closed in (0, 1):
+    result = con.execute(f"""
+        SELECT petgraph_cache(list({{src:i::INT, dst:(i+1)::INT, weight:1}} ORDER BY i)
+            || CASE WHEN {closed}=1 THEN [{{src:200000,dst:0,weight:1}}] ELSE [] END,
+            'deep', 1) FROM range(200000) t(i)
+    """).fetchone()
+    assert result == (200000 + closed,)
+    assert con.execute("from petgraph_is_cyclic('@deep')").fetchone() == (closed,)
+counts = con.execute("""
+    SELECT i, petgraph_cache(list_transform(range(i%7+1), lambda j:
+        {src:j::INT,dst:(j+1)::INT,weight:1}), 'vary_'||i, 1)
+    FROM range(5001) t(i) ORDER BY i
+""").fetchall()
+assert counts == [(i, i % 7 + 1) for i in range(5001)]
+print("cache reuse, open and closed chains, and variable-size registration passed")

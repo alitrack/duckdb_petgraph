@@ -61,3 +61,29 @@ At 1,000 nodes a reused NetworkX graph beats rebuilding from lists on repeat
 queries. At 50,000 nodes the named graph has the lowest repeat median but a higher
 first cost than both SQL inputs. The fixture is a sparse DAG and has no duplicate
 edges. There is no throughput or general algorithm ranking implied here.
+
+## Vectorized cache construction and independent checks
+
+```sh
+taskset -c 6 .venv-bench/bin/python benchmarks/build_graph.py "$PETGRAPH_EXTENSION" > build.json
+python3 benchmarks/build_summary.py < build.json
+.venv-bench/bin/python benchmarks/check_networkx.py "$PETGRAPH_EXTENSION"
+```
+
+[Paired samples](build_samples.json) use the 50,000-node fixture above in one DuckDB
+2.0.1 session. Both arms use the same binary, a different build from the earlier
+four-arm experiment. Each pair starts with a resident table and constructs fresh
+graphs. The first two pairs warm up both orders. Across the next eight alternating
+pairs the median total build took 48.97 ms with three lists via SET VARIABLE
+and 4.25 ms with `petgraph_cache`. The SET step alone took a median 13.54 ms.
+Including the first Dijkstra query and fetching all rows, medians were 55.72 and
+10.91 ms. Distance verification and graph removal occur outside the timers.
+These numbers compare the full input paths including SQL aggregation.
+
+NetworkX 3.7 checks use 60 seeded directed graphs with a cycle backbone. For
+681 nodes per metric the script checks outward closeness scaled by `1/(n-1)`,
+ordered-pair betweenness on the simple undirected projection and incoming
+eigenvector scores with the extension's scaling. Weighted Louvain sums reciprocal
+weights. NetworkX evaluates both partitions at resolution 1. The extension scored
+higher on 4 graphs, tied within 1e-10 on 48 and scored lower on 8. Mean modularity
+difference was -0.000685. Equal quality does not imply identical partitions.

@@ -20,7 +20,7 @@ path = "src/wasm_lib.rs"
 crate-type = ["staticlib"]
 
 [dependencies]
-quack-rs = "0.14"
+quack-rs = { version = "0.14", features = ["duckdb-1-5"] }
 libduckdb-sys = "1.10504"
 petgraph = "0.8"
 rustworkx-core = "0.18.1"

@@ -40,7 +40,24 @@ individually. Nodes with zero outgoing weight redistribute their mass uniformly.
 Weights and outgoing sums must be finite and nonnegative. Use alpha in [0,1] and a
 positive iteration count. Earlier versions ignored edge weights in PageRank.
 
-**Reuse one graph for several algorithms**
+**Cache directly from an edge table**
+
+```sql
+SELECT petgraph_cache(list({src:src, dst:dst, weight:w}), 'routes6', 1)
+FROM (VALUES (1,2,3), (2,3,5), (1,3,10)) edges(src,dst,w);
+SELECT * FROM petgraph_dijkstra('@routes6', 1) ORDER BY node;
+SELECT * FROM petgraph_drop_graph('routes6');
+```
+
+`petgraph_cache` returns the number of edges. Use 1 for directed and 0 for
+undirected. Supply a nonblank name and a nonempty list with finite weights.
+The volatile scalar consumes typed vectors during execution. Run it as a separate
+statement and consume its result before referring to the graph. An unused expression
+may be skipped. Each successful row replaces its name in the process-wide registry.
+Use distinct names across groups and connections. Writes survive rollback and a
+later failing row does not undo earlier writes. Drop graphs when finished.
+
+**Reuse precomputed column lists**
 
 ```sql
 CREATE TABLE edges AS SELECT * FROM (VALUES (0,1,2.5), (1,2,1.0)) t(src, dst, weight);
@@ -128,7 +145,10 @@ IDs are local to a graph. Order the input list consistently for reproducible tie
 All 21 graph queries have a grouped counterpart. The cycle check emits one
 record per nonempty graph. Empty or NULL lists produce no records, including for
 neighbors and cycle checks. MST rejects non-finite weights. Eigenvector centrality
-requires a positive iteration count and a finite positive tolerance. The existing
+requires a positive iteration count and a finite positive tolerance. It counts
+incoming arcs without weights, uses a shifted iteration on cyclic graphs to avoid
+oscillation, and retains the last nonzero iterate on DAGs. Nonconstant scores
+are min-max scaled. The iteration limit can return an approximation. The existing
 betweenness convention counts ordered pairs on an undirected graph. Closeness
 uses outward distances and divides reachable-node closeness by `n - 1`.
 
@@ -209,7 +229,8 @@ all vertices, including zeros. The clustering coefficient is returned as DOUBLE
 | Function | Parameters | Returns |
 |---|---|---|
 | `petgraph_build_graph(name, edges, directed)` | name, `[(src,dst,weight),...]`, 1=directed | (name, nodes, edges, directed) |
-| `petgraph_build_graph_list(name, n, src_list, dst_list, weight_list, directed)` | name, edge count, `LIST<INT>` src, `LIST<INT>` dst, `LIST<FLOAT>` weight, 1=directed | (name, nodes, edges, directed) |
+| `petgraph_cache(edges, name, directed)` | typed edge list, graph name, direction | edge count |
+| `petgraph_build_graph_list(name, n, src_list, dst_list, weight_list, directed)` | name, edge count, `LIST<INT>` src, `LIST<INT>` dst, `LIST<DOUBLE>` weight, 1=directed | (name, nodes, edges, directed) |
 | `petgraph_list_graphs()` | — | (name, nodes, edges, directed) |
 | `petgraph_drop_graph(name)` | name | (name, dropped) |
 | `petgraph_edges(graph)` | graph (inline or @name) | (src, dst, weight) |

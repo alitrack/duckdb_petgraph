@@ -3,7 +3,6 @@ use petgraph::{
     data::Element,
     graph::{DiGraph, NodeIndex, UnGraph},
     visit::{Dfs, EdgeRef, Reversed},
-    Direction,
 };
 use rustworkx_core::centrality::{
     betweenness_centrality as rwc_betweenness, closeness_centrality as rwc_closeness,
@@ -222,6 +221,47 @@ fn list_child(list: &quack_rs::value::Value, i: usize) -> Result<quack_rs::value
 
 struct BuildGraphState { name: String, node_count: usize, edge_count: usize, directed: bool, done: bool }
 
+fn cache_graph(name: &str, edges: &[(i32,i32,f64)], directed: bool) -> Result<(usize,usize), ExtensionError> {
+    let (nc, ec, cached) = if directed {
+        let (g, id_to_ni, ni_to_id) = build_digraph(edges);
+        let nc = g.node_count();
+        let ec = g.edge_count();
+        (
+            nc,
+            ec,
+            CachedGraph::Directed {
+                valid_path_weights: valid_path_weights(&g), graph: Arc::new(g),
+                id_to_ni: Arc::new(id_to_ni),
+                ni_to_id: Arc::new(ni_to_id),
+                node_count: nc,
+                edge_count: ec,
+            },
+        )
+    } else {
+        let (g, id_to_ni, ni_to_id) = build_undigraph(edges);
+        let nc = g.node_count();
+        let ec = g.edge_count();
+        (
+            nc,
+            ec,
+            CachedGraph::Undirected {
+                graph: Arc::new(g),
+                id_to_ni: Arc::new(id_to_ni),
+                ni_to_id: Arc::new(ni_to_id),
+                node_count: nc,
+                edge_count: ec,
+            },
+        )
+    };
+    let mut reg = GRAPH_REGISTRY
+        .write()
+        .map_err(|e| ExtensionError::new(e.to_string()))?;
+    let old = reg.insert(name.to_owned(), cached);
+    drop(reg);
+    drop(old);
+    Ok((nc, ec))
+}
+
 fn build_petgraph_build_graph() -> Result<TableFunctionBuilder, ExtensionError> {
     TableFunctionBuilder::new("petgraph_build_graph")
         .param(TypeId::Varchar).param(TypeId::Varchar).param(TypeId::Integer)
@@ -234,19 +274,7 @@ fn build_petgraph_build_graph() -> Result<TableFunctionBuilder, ExtensionError> 
             let directed = unsafe { bind.get_parameter_value(2) }.as_i64_or(0) != 0;
             let edges = parse_edges(&edges_str).map_err(|e| ExtensionError::new(e.to_string()))?;
 
-            let (nc, ec, cached) = if directed {
-                let (g, id_to_ni, ni_to_id) = build_digraph(&edges);
-                let nc = g.node_count();
-                let ec = g.edge_count();
-                (nc, ec, CachedGraph::Directed { valid_path_weights: valid_path_weights(&g), graph: Arc::new(g), id_to_ni: Arc::new(id_to_ni), ni_to_id: Arc::new(ni_to_id), node_count: nc, edge_count: ec })
-            } else {
-                let (g, id_to_ni, ni_to_id) = build_undigraph(&edges);
-                let nc = g.node_count();
-                let ec = g.edge_count();
-                (nc, ec, CachedGraph::Undirected { graph: Arc::new(g), id_to_ni: Arc::new(id_to_ni), ni_to_id: Arc::new(ni_to_id), node_count: nc, edge_count: ec })
-            };
-            let mut reg = GRAPH_REGISTRY.write().map_err(|e| ExtensionError::new(e.to_string()))?;
-            reg.insert(name.clone(), cached);
+            let (nc, ec) = cache_graph(&name, &edges, directed)?;
             bind.add_result_column("name", TypeId::Varchar);
             bind.add_result_column("nodes", TypeId::Integer);
             bind.add_result_column("edges", TypeId::Integer);
@@ -613,24 +641,30 @@ fn build_petgraph_closeness_centrality() -> Result<TableFunctionBuilder, Extensi
 // 11. petgraph_eigenvector_centrality
 // ═══════════════════════════════════════════════
 
+// petgraph's is_cyclic_directed uses recursive DFS and exhausts the host
+// stack on long chains. Toposort uses an explicit stack.
+fn has_cycle(g: &DiGraph<(), f64>) -> bool {
+    algo::toposort(g, None).is_err()
+}
+
 fn eigenvector_centrality(g: &DiGraph<(), f64>, max_iter: usize, tolerance: f64) -> Vec<f64> {
     let n = g.node_count();
     if n == 0 { return Vec::new(); }
-    let idx_to_node: Vec<NodeIndex> = g.node_indices().collect();
-    let node_to_idx: HashMap<NodeIndex, usize> = idx_to_node.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    // Shift the spectrum to prevent oscillation on periodic graphs. Preserve
+    // the finite unshifted iteration for DAGs (nilpotent adjacency).
+    let shift = has_cycle(g);
     let mut x = vec![1.0; n];
-    for _iter in 0..max_iter {
     let mut x_new = vec![0.0; n];
-    for (i, node) in idx_to_node.iter().enumerate() {
-        for neighbor in g.neighbors_directed(*node, Direction::Incoming) {
-            x_new[i] += x[node_to_idx[&neighbor]];
+    for _ in 0..max_iter {
+        if shift { x_new.copy_from_slice(&x); } else { x_new.fill(0.0); }
+        for edge in g.raw_edges() {
+            x_new[edge.target().index()] += x[edge.source().index()];
         }
-    }
         let norm: f64 = x_new.iter().map(|v| v * v).sum::<f64>().sqrt();
         if norm < 1e-15 { break; }
         for v in x_new.iter_mut() { *v /= norm; }
         let diff: f64 = x.iter().zip(x_new.iter()).map(|(a, b)| (a - b).abs()).sum();
-        x = x_new;
+        std::mem::swap(&mut x, &mut x_new);
         if diff < tolerance { break; }
     }
     let max_val = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -827,7 +861,7 @@ fn build_petgraph_is_cyclic() -> Result<TableFunctionBuilder, ExtensionError> {
         .with_state::<CyState, _>(|bind| {
             let (g, _, _) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
             bind.add_result_column("is_cyclic", TypeId::Integer);
-            Ok(CyState { is_cyclic: algo::is_cyclic_directed(g.as_ref()), done: false })
+            Ok(CyState { is_cyclic: has_cycle(&g), done: false })
         })
         .scan(|state, chunk| {
             if state.done { unsafe { duckdb_data_chunk_set_size(chunk.as_raw(), 0) }; return Ok(()); }
@@ -970,41 +1004,7 @@ fn build_petgraph_build_graph_list(
                 edges.push((list_child(&src, i)?.as_i32(), list_child(&dst, i)?.as_i32(), weight));
             }
 
-            let (nc, ec, cached) = if directed {
-                let (g, id_to_ni, ni_to_id) = build_digraph(&edges);
-                let nc = g.node_count();
-                let ec = g.edge_count();
-                (
-                    nc,
-                    ec,
-                    CachedGraph::Directed {
-                        valid_path_weights: valid_path_weights(&g), graph: Arc::new(g),
-                        id_to_ni: Arc::new(id_to_ni),
-                        ni_to_id: Arc::new(ni_to_id),
-                        node_count: nc,
-                        edge_count: ec,
-                    },
-                )
-            } else {
-                let (g, id_to_ni, ni_to_id) = build_undigraph(&edges);
-                let nc = g.node_count();
-                let ec = g.edge_count();
-                (
-                    nc,
-                    ec,
-                    CachedGraph::Undirected {
-                        graph: Arc::new(g),
-                        id_to_ni: Arc::new(id_to_ni),
-                        ni_to_id: Arc::new(ni_to_id),
-                        node_count: nc,
-                        edge_count: ec,
-                    },
-                )
-            };
-            let mut reg = GRAPH_REGISTRY
-                .write()
-                .map_err(|e| ExtensionError::new(e.to_string()))?;
-            reg.insert(name.clone(), cached);
+            let (nc, ec) = cache_graph(&name, &edges, directed)?;
             bind.add_result_column("name", TypeId::Varchar);
             bind.add_result_column("nodes", TypeId::Integer);
             bind.add_result_column("edges", TypeId::Integer);

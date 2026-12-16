@@ -537,7 +537,7 @@ SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,w
 query II
 SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
 ----
-47	47
+48	48
 
 query I
 SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
@@ -674,3 +674,40 @@ statement error
 SELECT petgraph_toposort_list([{src:1,dst:1,weight:1}])
 ----
 cycle
+
+query I
+SELECT petgraph_cache(list({src:a,dst:b,weight:w}), 'fast', 1) FROM (VALUES (1,2,3),(2,3,5),(1,3,10)) t(a,b,w)
+----
+3
+
+query II
+SELECT * FROM petgraph_dijkstra('@fast',1) ORDER BY node
+----
+1	0
+2	3
+3	8
+
+statement error
+SELECT petgraph_cache([{src:1,dst:2,weight:'NaN'::DOUBLE}], 'fast', 1)
+----
+finite
+
+query I
+SELECT count(*) FROM petgraph_edges('@fast')
+----
+3
+
+statement ok
+SELECT * FROM petgraph_drop_graph('fast')
+
+query IR
+SELECT node, round(centrality,6) FROM petgraph_eigenvector_centrality('[(0,1),(1,0),(0,2),(2,0)]',100,1e-9) ORDER BY node
+----
+0	1
+1	0
+2	0
+
+query I
+SELECT has_side_effects::INTEGER FROM duckdb_functions() WHERE function_name='petgraph_cache'
+----
+1

@@ -43,6 +43,7 @@ pub(super) fn components(g: &DiGraph<(), f64>, rev: &HashMap<NodeIndex, i32>) ->
 
 #[derive(Clone, Copy)]
 enum Algorithm {
+    Cache,
     Edges,
     Neighbors,
     Connected,
@@ -77,6 +78,14 @@ pub(super) fn register(reg: &impl Registrar) -> Result<(), ExtensionError> {
     };
     use TypeId::{Double, Integer, Varchar};
     unsafe {
+        reg.register_scalar(
+            function("petgraph_cache")
+                .param(Varchar)
+                .param(Integer)
+                .returns(Integer)
+                .volatile()
+                .function(cache),
+        )?;
         reg.register_scalar(
             function("petgraph_edges_list")
                 .returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
@@ -245,6 +254,7 @@ macro_rules! callback {
         }
     };
 }
+callback!(cache, Algorithm::Cache);
 callback!(louvain, Algorithm::Louvain);
 callback!(propagate, Algorithm::Topology(Method::Propagation));
 callback!(core_numbers, Algorithm::Topology(Method::Core));
@@ -278,7 +288,7 @@ unsafe fn evaluate(
     let valid = VectorReader::new(input, 0);
     let count = match kind {
         Algorithm::Topology(_) | Algorithm::Scc | Algorithm::Louvain => 0,
-        Algorithm::Eigen | Algorithm::Rank | Algorithm::Path => 2,
+        Algorithm::Cache | Algorithm::Eigen | Algorithm::Rank | Algorithm::Path => 2,
         Algorithm::Source(Task::Personal) => 3,
         Algorithm::Neighbors | Algorithm::Source(_) => 1,
         _ => 0,
@@ -308,6 +318,7 @@ unsafe fn evaluate(
                 .checked_add(entry.length)
                 .filter(|&v| v <= len as u64)
                 .ok_or("invalid edge list")?;
+            edges.reserve(entry.length as usize);
             for i in entry.offset as usize..end as usize {
                 if !rows.is_valid(i) || !src.is_valid(i) || !dst.is_valid(i) || !weight.is_valid(i)
                 {
@@ -315,6 +326,20 @@ unsafe fn evaluate(
                 }
                 edges.push((src.read_i32(i), dst.read_i32(i), weight.read_f64(i)));
             }
+        }
+        if matches!(kind, Algorithm::Cache) {
+            let name = args[0].read_str(row);
+            let directed = args[1].read_i32(row);
+            if name.trim().is_empty() || name.contains('\0') || !matches!(directed, 0 | 1) {
+                return Err("expected nonempty graph name and directed = 0 or 1".into());
+            }
+            if edges.is_empty() || edges.iter().any(|e| !e.2.is_finite()) {
+                return Err("expected nonempty edge list with finite weights".into());
+            }
+            let size = i32::try_from(edges.len()).map_err(|_| "too many edges")?;
+            super::cache_graph(name, &edges, directed == 1).map_err(|e| e.to_string())?;
+            *duckdb_vector_get_data(output).cast::<i32>().add(row) = size;
+            continue;
         }
         if edges.is_empty() {
             let entries = duckdb_vector_get_data(output).cast::<duckdb_list_entry>();
@@ -398,7 +423,7 @@ unsafe fn evaluate(
                         labels.len()
                     }
                     Algorithm::Cycle => {
-                        cycles.push(i32::from(petgraph::algo::is_cyclic_directed(&graph)));
+                        cycles.push(i32::from(super::has_cycle(&graph)));
                         cycles.len()
                     }
                     Algorithm::Source(task) => {
@@ -467,6 +492,9 @@ unsafe fn evaluate(
         };
         total = end;
     }
+    if matches!(kind, Algorithm::Cache) {
+        return Ok(());
+    }
     let count = total as u64;
     if duckdb_list_vector_reserve(output, count) != duckdb_state_DuckDBSuccess
         || duckdb_list_vector_set_size(output, count) != duckdb_state_DuckDBSuccess
@@ -488,7 +516,7 @@ unsafe fn evaluate(
         Algorithm::Topology(_) | Algorithm::Louvain | Algorithm::Scc => {
             write_pairs(first, second, labels)
         }
-        Algorithm::Cycle => unreachable!(),
+        Algorithm::Cache | Algorithm::Cycle => unreachable!(),
         Algorithm::Edges | Algorithm::Mst => {
             let a = duckdb_vector_get_data(first).cast::<i32>();
             let b = duckdb_vector_get_data(second).cast::<i32>();

@@ -1,0 +1,82 @@
+"""Use simple directed graphs with strongly connected backbones for spectral checks."""
+
+import math
+import random
+import statistics
+import sys
+
+import duckdb
+import networkx as nx
+
+if not __debug__:
+    raise RuntimeError("Assertions required")
+c = duckdb.connect(config={"allow_unsigned_extensions": True, "threads": 1})
+c.load_extension(sys.argv[1])
+rng = random.Random(1609)
+deltas = []
+count = 0
+for seed in range(60):
+    n = rng.randrange(4, 22)
+    g = nx.DiGraph()
+    g.add_edges_from((i, (i + 1) % n) for i in range(n))
+    for _ in range(n * 2):
+        a, b = rng.sample(range(n), 2)
+        g.add_edge(a, b)
+    edges = [(i, j, rng.randrange(1, 20)) for i, j in g.edges]
+    graph = str(edges)
+    u = nx.Graph()
+    for i, j, w in edges:
+        u.add_edge(i, j, weight=u.get_edge_data(i, j, {}).get("weight", 0) + w)
+
+    def scores(name, args="", graph=graph, n=n, g=g):
+        rows = c.execute(f"from petgraph_{name}('{graph}'{args})").fetchall()
+        assert len(rows) == n and set(dict(rows)) == set(g)
+        return dict(rows)
+
+    def check(out, ref, g=g, seed=seed):
+        for i in g:
+            assert math.isclose(out[i], ref[i], abs_tol=1e-8), (seed, i, out[i], ref[i])
+
+    check(
+        scores("closeness_centrality"),
+        {
+            i: x / (n - 1)
+            for i, x in nx.closeness_centrality(g.reverse(), wf_improved=False).items()
+        },
+    )
+    # Use the simple projection for Brandes, since reciprocal arcs form parallel edges.
+    bc = dict(
+        c.execute(f"from petgraph_betweenness_centrality('{list(u.edges)}')").fetchall()
+    )
+    check(
+        bc,
+        {i: 2 * x for i, x in nx.betweenness_centrality(u, normalized=False).items()},
+    )
+    ev = nx.eigenvector_centrality(g, max_iter=3000, tol=1e-13)
+    lo, hi = min(ev.values()), max(ev.values())
+    check(
+        scores("eigenvector_centrality", ",3000,1e-12"),
+        {i: (v - lo) / (hi - lo) if hi - lo > 1e-10 else v for i, v in ev.items()},
+    )
+    count += n
+    labels = scores("louvain")
+    parts = [{i for i, v in labels.items() if v == k} for k in set(labels.values())]
+    q = nx.community.modularity(u, parts)
+    assert q >= -1e-10
+    deltas.append(
+        q - nx.community.modularity(u, nx.community.louvain_communities(u, seed=seed))
+    )
+print(
+    duckdb.__version__,
+    nx.__version__,
+    len(deltas),
+    count,
+    "nodes per metric, Q differences",
+    min(deltas),
+    statistics.mean(deltas),
+    max(deltas),
+    [
+        sum(f(d) for d in deltas)
+        for f in (lambda d: d > 1e-10, lambda d: abs(d) <= 1e-10, lambda d: d < -1e-10)
+    ],
+)
