@@ -146,7 +146,15 @@ fn entries() -> Vec<Row> {
                 "Rank a directed named graph with original IDs.",
             ),
             (
-                "p_median",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, greedy_cost, total_cost, swaps",0,"Select p additional sites by greedy weighted distance minimization and improving swaps."),
+                "p_center",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
+            ("p_center_weighted",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, greedy_cost, max_cost, swaps",0,"Minimize maximum weighted distance with greedy addition and single swaps."),
+            ("p_median_exact",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, total_cost, combinations_checked",0,"Enumerate exactly p new sites. Minimize total weighted distance."),
+            ("p_median_weighted_exact",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, total_cost, combinations_checked",0,"Enumerate exactly p new sites. Minimize total weighted distance."),
+            ("p_center_exact",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, max_cost, combinations_checked",0,"Enumerate exactly p new sites. Minimize maximum weighted distance."),
+            ("p_center_weighted_exact",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, max_cost, combinations_checked",0,"Enumerate exactly p new sites. Minimize maximum weighted distance."),
+            ("max_coverage_exact",", existing, candidates, p, radius",format!(", [], [{a},{b}], 1, 2"),"site, covered_weight, combinations_checked",0,"Enumerate exactly p new sites including redundant sites. Maximize covered weight."),
+            ("max_coverage_weighted_exact",", existing, candidates, p, radius, demand_nodes, weights",format!(", [], [{a},{b}], 1, 2, [{b}], [3]"),"site, covered_weight, combinations_checked",0,"Enumerate exactly p new sites including redundant sites. Maximize covered weight."),
+            ("p_median",", existing, candidates, p",format!(", [], [{a},{b}], 1"),"site, greedy_cost, total_cost, swaps",0,"Select p additional sites by greedy weighted distance minimization and improving swaps."),
             (                "p_median_weighted",", existing, candidates, p, demand_nodes, weights",format!(", [], [{a},{b}], 1, [{b}], [3]"),"site, greedy_cost, total_cost, swaps",0,"Select p additional sites by greedy weighted distance minimization and improving swaps."),
             ("max_coverage_weighted",", existing, candidates, k, radius, demand_nodes, weights",format!(", [], [{a},{b}], 1, 2, [{b}], [3]"),"step, site, added_count, added_weight, covered_count, covered_weight",0,"Greedily add up to k sites by positive marginal coverage. No optimality guarantee."),
             ("max_coverage",", existing, candidates, k, radius",format!(", [], [{a},{b}], 1, 2"),"step, site, added_count, added_weight, covered_count, covered_weight",0,"Greedily add up to k sites by positive marginal coverage. No optimality guarantee."),
@@ -377,6 +385,71 @@ fn entries() -> Vec<Row> {
         "site, greedy_cost, total_cost, swaps",
         "Select p additional sites by greedy weighted distance minimization and improving swaps.",
         "SELECT * FROM petgraph_p_median_weighted('[(1,2,1)]',[],[1],1,[2],[3]);".into(),
+    );
+    add(
+        "p_center",
+        "table",
+        "graph, existing, candidates, p",
+        "site, greedy_cost, max_cost, swaps",
+        "Minimize maximum weighted distance with greedy addition and single swaps.",
+        "SELECT * FROM petgraph_p_center('[(1,2,1)]',[],[1],1);".into(),
+    );
+    add(
+        "p_center_weighted",
+        "table",
+        "graph, existing, candidates, p, demand_nodes, weights",
+        "site, greedy_cost, max_cost, swaps",
+        "Minimize maximum weighted distance with greedy addition and single swaps.",
+        "SELECT * FROM petgraph_p_center_weighted('[(1,2,1)]',[],[1],1, [2], [3]);".into(),
+    );
+    add(
+        "p_median_exact",
+        "table",
+        "graph, existing, candidates, p",
+        "site, total_cost, combinations_checked",
+        "Enumerate exactly p new sites. Minimize total weighted distance.",
+        "SELECT * FROM petgraph_p_median_exact('[(1,2,1)]',[],[1],1);".into(),
+    );
+    add(
+        "p_median_weighted_exact",
+        "table",
+        "graph, existing, candidates, p, demand_nodes, weights",
+        "site, total_cost, combinations_checked",
+        "Enumerate exactly p new sites. Minimize total weighted distance.",
+        "SELECT * FROM petgraph_p_median_weighted_exact('[(1,2,1)]',[],[1],1, [2], [3]);".into(),
+    );
+    add(
+        "p_center_exact",
+        "table",
+        "graph, existing, candidates, p",
+        "site, max_cost, combinations_checked",
+        "Enumerate exactly p new sites. Minimize maximum weighted distance.",
+        "SELECT * FROM petgraph_p_center_exact('[(1,2,1)]',[],[1],1);".into(),
+    );
+    add(
+        "p_center_weighted_exact",
+        "table",
+        "graph, existing, candidates, p, demand_nodes, weights",
+        "site, max_cost, combinations_checked",
+        "Enumerate exactly p new sites. Minimize maximum weighted distance.",
+        "SELECT * FROM petgraph_p_center_weighted_exact('[(1,2,1)]',[],[1],1, [2], [3]);".into(),
+    );
+    add(
+        "max_coverage_exact",
+        "table",
+        "graph, existing, candidates, p, radius",
+        "site, covered_weight, combinations_checked",
+        "Enumerate exactly p new sites including redundant sites. Maximize covered weight.",
+        "SELECT * FROM petgraph_max_coverage_exact('[(1,2,1)]',[],[1],1, 2);".into(),
+    );
+    add(
+        "max_coverage_weighted_exact",
+        "table",
+        "graph, existing, candidates, p, radius, demand_nodes, weights",
+        "site, covered_weight, combinations_checked",
+        "Enumerate exactly p new sites including redundant sites. Maximize covered weight.",
+        "SELECT * FROM petgraph_max_coverage_weighted_exact('[(1,2,1)]',[],[1],1, 2, [2], [3]);"
+            .into(),
     );
     rows.sort_by(|a, b| a[0].cmp(&b[0]));
     rows

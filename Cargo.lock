@@ -161,6 +161,7 @@ dependencies = [
 name = "duckdb_petgraph"
 version = "0.5.0"
 dependencies = [
+ "itertools",
  "libduckdb-sys",
  "petgraph",
  "quack-rs",

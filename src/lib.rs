@@ -1103,8 +1103,56 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(routes::multi());
     reg!(routes::od());
     reg!(routes::radius());
-    reg!(routes::median::table(false));
-    reg!(routes::median::table(true));
+    reg!(routes::median::table(
+        "petgraph_p_median",
+        false,
+        routes::median::Mode::Median
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_median_weighted",
+        true,
+        routes::median::Mode::Median
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_center",
+        false,
+        routes::median::Mode::Center
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_center_weighted",
+        true,
+        routes::median::Mode::Center
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_median_exact",
+        false,
+        routes::median::Mode::MedianExact
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_median_weighted_exact",
+        true,
+        routes::median::Mode::MedianExact
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_center_exact",
+        false,
+        routes::median::Mode::CenterExact
+    ));
+    reg!(routes::median::table(
+        "petgraph_p_center_weighted_exact",
+        true,
+        routes::median::Mode::CenterExact
+    ));
+    reg!(routes::median::table(
+        "petgraph_max_coverage_exact",
+        false,
+        routes::median::Mode::CoverageExact
+    ));
+    reg!(routes::median::table(
+        "petgraph_max_coverage_weighted_exact",
+        true,
+        routes::median::Mode::CoverageExact
+    ));
     reg!(routes::location::table(false));
     reg!(routes::location::table(true));
     reg!(routes::service::table(false));

@@ -558,6 +558,49 @@ candidate-by-positive-demand DOUBLE matrix is limited to 256 MiB per solve.
 The graph, search state and other allocations consume additional memory.
 See [verification](benchmarks/README.md#p-median).
 
+### P-center and exact facility selection
+
+`petgraph_p_center` and `petgraph_p_center_weighted` take the same arguments
+as their p-median counterparts. They minimize the largest positive-demand
+weight times distance to the nearest facility. Use unit weights for a pure
+worst travel time objective. Greedy addition followed by improving single
+swaps returns `site, greedy_cost, max_cost, swaps`.
+
+For small candidate sets append `_exact` after the optional `_weighted` and
+before `_bigint` or `_varchar`. Each row gives one new `site`, the plan's
+objective value and `combinations_checked`. Plan fields repeat on every row.
+
+| Exact function | Metric | Goal |
+|---|---|---|
+| `petgraph_p_center_exact` | `max_cost` | Minimize worst cost |
+| `petgraph_p_median_exact` | `total_cost` | Minimize sum of costs |
+| `petgraph_max_coverage_exact` | `covered_weight` | Maximize demand within inclusive radius |
+
+```sql
+FROM petgraph_p_center_weighted_exact('[(1,10,0),(1,11,8),(2,10,5),(2,11,5)]',[],[1,2],1,[10,11],[1,1]);
+FROM petgraph_p_median_weighted_exact('[(1,10,0),(1,11,8),(2,10,5),(2,11,5)]',[],[1,2],1,[10,11],[1,1]);
+```
+
+Center selects 2 with worst cost 5. Median selects 1 with total cost 8.
+All exact variants require exactly `p` distinct new sites, excluding fixed
+sites. Pass a positive `p` no larger than the remaining candidate count.
+Coverage takes the radius immediately after `p` and can return redundant
+sites even when every demand is already served. Weighted forms require at
+least one positive demand. Unreachable demand is uncovered for coverage.
+Center and median fail when no subset serves every positive demand.
+
+The solver enumerates subsets in original ID order and keeps the first
+optimum under DOUBLE arithmetic. Exactness applies to the supplied candidate
+set and computed distances. With `n` eligible sites and `d` positive demands,
+requests exceeding any limit fail explicitly without heuristic fallback.
+
+* `C(n,p)` at most 1,000,000 subsets
+* `C(n,p) * p * d` at most 100,000,000 site-demand evaluations
+* `n * d * 8` at most 256 MiB for the distance matrix
+
+These limits exclude graph storage and shortest-path work. See the
+[exhaustive comparisons](benchmarks/README.md#exact-facility-selection).
+
 ### Source-based analytics
 
 Pass inline edges or a named graph to the table functions below. For grouped SQL,

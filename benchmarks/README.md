@@ -354,3 +354,24 @@ one fixed site and three additions from seven candidates. Both DuckDB 1.5.6
 and 2.0.1 selected 187500, 312500 and 437500 at the exhaustive minimum of
 375000. A separate all-node request with 68 candidates verifies the matrix
 size error. These are correctness checks only.
+
+## Exact facility selection
+
+`check_median.py` uses the same seed 1618 graphs and NetworkX distances
+for all three exact objectives. All 5,400 plans matched Python enumeration
+on DuckDB 2.0.1, including lexicographic ties and subset counts. All 1,800
+heuristic p-center plans passed the single-swap optimality check. Of these,
+35 had a higher maximum cost than the exact solution.
+
+`check_service.py` verifies all 35 subsets of three new sites on the
+million-edge directed ring. The eight demand weights are 1 through 8 and site
+0 stays fixed. Both tested DuckDB versions matched the ring formulas.
+
+| Exact model | New sites | Objective |
+|---|---|---:|
+| Median | 125000, 250000, 375000 | 375000 |
+| Center | 187500, 312500, 437500 | 131250 |
+| Coverage at radius 30 | 312500, 375000, 437500 | 22 |
+
+The local median plan above ties the exact minimum with different sites.
+The script also checks both enumeration limits and the matrix limit.

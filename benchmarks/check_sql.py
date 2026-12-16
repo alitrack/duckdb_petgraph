@@ -553,3 +553,17 @@ for i, plan in medians:
     )
     assert all(row["total_cost"] == (0 if i % 2 else 2) for row in plan)
 print("5001 mixed median plans passed")
+exact = con.execute(
+    """select i,petgraph_p_center_weighted_exact_varchar('@batch14',[],['001','杭州长字符串节点'],(1+i%2)::int,['001','杭州长字符串节点'],[1,2]) from range(5001)t(i) order by i"""
+).fetchall()
+assert len(exact) == 5001
+for i, plan in exact:
+    assert [row["site"] for row in plan] == (
+        ["001", "杭州长字符串节点"] if i % 2 else ["杭州长字符串节点"]
+    )
+    assert all(
+        row["max_cost"] == (0 if i % 2 else 2)
+        and row["combinations_checked"] == (1 if i % 2 else 2)
+        for row in plan
+    )
+print("5001 mixed exact center plans passed")

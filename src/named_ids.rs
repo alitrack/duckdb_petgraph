@@ -53,6 +53,25 @@ const MULTI: u8 = 8;
 const OD: u8 = 9;
 const MEDIAN: u8 = 17;
 const WMEDIAN: u8 = 18;
+const CENTER: u8 = 19;
+const WCENTER: u8 = 20;
+const MED_EX: u8 = 21;
+const WMED_EX: u8 = 22;
+const CTR_EX: u8 = 23;
+const WCTR_EX: u8 = 24;
+const COV_EX: u8 = 25;
+const WCOV_EX: u8 = 26;
+fn facility(op: u8) -> Option<median::Mode> {
+    Some(match op {
+        MEDIAN | WMEDIAN => median::Mode::Median,
+        CENTER | WCENTER => median::Mode::Center,
+        MED_EX | WMED_EX => median::Mode::MedianExact,
+        CTR_EX | WCTR_EX => median::Mode::CenterExact,
+        COV_EX | WCOV_EX => median::Mode::CoverageExact,
+        _ => return None,
+    })
+}
+
 const LOCATE: u8 = 15;
 const WEIGHTED: u8 = 16;
 const COVER: u8 = 13;
@@ -93,23 +112,66 @@ pub(super) fn register<const TEXT: bool>(
             ("distance", Double),
         ]))
     };
-    let median_fn = |name, weighted| {
+    let median_fn = |name, weighted, mode: median::Mode| {
         let mut f = builder(name)
             .param_logical(LogicalType::list(id))
             .param_logical(LogicalType::list(id))
             .param(Integer);
+        if mode.coverage() {
+            f = f.param(Double);
+        }
         if weighted {
             f = f
                 .param_logical(LogicalType::list(id))
                 .param_logical(LogicalType::list(Double));
         }
         f.returns_logical(LogicalType::list_from_logical(&LogicalType::struct_type(
-            &median::columns(id),
+            &mode.columns(id),
         )))
     };
     unsafe {
-        reg.register_scalar(median_fn("p_median", false).function(read::<TEXT, MEDIAN>))?;
-        reg.register_scalar(median_fn("p_median_weighted", true).function(read::<TEXT, WMEDIAN>))?;
+        reg.register_scalar(
+            median_fn("p_median", false, median::Mode::Median).function(read::<TEXT, MEDIAN>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_median_weighted", true, median::Mode::Median)
+                .function(read::<TEXT, WMEDIAN>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_center", false, median::Mode::Center).function(read::<TEXT, CENTER>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_center_weighted", true, median::Mode::Center)
+                .function(read::<TEXT, WCENTER>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_median_exact", false, median::Mode::MedianExact)
+                .function(read::<TEXT, MED_EX>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_median_weighted_exact", true, median::Mode::MedianExact)
+                .function(read::<TEXT, WMED_EX>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_center_exact", false, median::Mode::CenterExact)
+                .function(read::<TEXT, CTR_EX>),
+        )?;
+        reg.register_scalar(
+            median_fn("p_center_weighted_exact", true, median::Mode::CenterExact)
+                .function(read::<TEXT, WCTR_EX>),
+        )?;
+        reg.register_scalar(
+            median_fn("max_coverage_exact", false, median::Mode::CoverageExact)
+                .function(read::<TEXT, COV_EX>),
+        )?;
+        reg.register_scalar(
+            median_fn(
+                "max_coverage_weighted_exact",
+                true,
+                median::Mode::CoverageExact,
+            )
+            .function(read::<TEXT, WCOV_EX>),
+        )?;
     }
     let locate_fn = |name, weighted| {
         let mut f = builder(name)
@@ -263,18 +325,9 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
     }
     if matches!(
         OP,
-        MULTI
-            | OD
-            | WITHIN
-            | TOP
-            | BOUNDED_TOP
-            | COVER
-            | IMPACT
-            | LOCATE
-            | WEIGHTED
-            | MEDIAN
-            | WMEDIAN
-    ) {
+        MULTI | OD | WITHIN | TOP | BOUNDED_TOP | COVER | IMPACT | LOCATE | WEIGHTED
+    ) || facility(OP).is_some()
+    {
         return routes::<TEXT, OP>(input, output, &graphs, &args);
     }
     let mut triples = Vec::new();
@@ -418,10 +471,17 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 })
                 .collect()
         };
-        if matches!(OP, LOCATE | WEIGHTED | MEDIAN | WMEDIAN) {
-            let median = matches!(OP, MEDIAN | WMEDIAN);
-            let col = if median { 4 } else { 5 };
-            let demand = if matches!(OP, WEIGHTED | WMEDIAN) {
+        if matches!(OP, LOCATE | WEIGHTED) || facility(OP).is_some() {
+            let mode = facility(OP);
+            let col = if mode.is_some_and(|m| !m.coverage()) {
+                4
+            } else {
+                5
+            };
+            let demand = if matches!(
+                OP,
+                WEIGHTED | WMEDIAN | WCENTER | WMED_EX | WCTR_EX | WCOV_EX
+            ) {
                 let v = duckdb_data_chunk_get_vector(input, col + 1);
                 let ent = &*duckdb_vector_get_data(v)
                     .cast::<duckdb_list_entry>()
@@ -444,9 +504,20 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             } else {
                 None
             };
-            if median {
+            if let Some(mode) = mode {
                 let picks = graph
-                    .median(list(1)?, list(2)?, args[3].read_i32(row), demand)
+                    .facilities(
+                        list(1)?,
+                        list(2)?,
+                        args[3].read_i32(row),
+                        demand,
+                        mode,
+                        if mode.coverage() {
+                            args[4].read_f64(row)
+                        } else {
+                            0.
+                        },
+                    )
                     .map_err(|e| e.to_string())?;
                 let end = total
                     .checked_add(picks.len())
@@ -530,9 +601,11 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
         }
         entry(output, row, start, results.len());
     }
-    if matches!(OP, MEDIAN | WMEDIAN) {
+    if let Some(mode) = facility(OP) {
         let child = resize(output, total)?;
-        let cols: [_; 4] = std::array::from_fn(|j| duckdb_struct_vector_get_child(child, j as _));
+        let cols: Vec<_> = (0..if mode.exact() { 3 } else { 4 })
+            .map(|j| duckdb_struct_vector_get_child(child, j))
+            .collect();
         for (dict, start, plan) in medians {
             for (i, pick) in plan.iter().enumerate() {
                 pick.write(&cols, start + i, |v, i, id| dict.key(id).write(v, i));

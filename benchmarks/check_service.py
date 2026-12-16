@@ -94,3 +94,37 @@ except duckdb.Error as exc:
     assert "matrix exceeds 256 MiB" in str(exc), exc
 else:
     raise AssertionError("matrix limit was ignored")
+# Exhaustive objectives by ring arithmetic, independent of shortest-path code.
+combos = list(itertools.combinations(range(1, 8), 3))
+for model in ["p_median", "p_center", "max_coverage"]:
+    answers = []
+    for combo in combos:
+        distances = [min((i - j) % 8 for j in (0, *combo)) * 18750 for i in range(8)]
+        terms = [w * d for w, d in zip(weights, distances, strict=True)]
+        values = {
+            "p_median": sum(terms),
+            "p_center": max(terms),
+            "max_coverage": -sum(
+                w for w, d in zip(weights, distances, strict=True) if d <= 30
+            ),
+        }
+        answers.append((values[model], combo))
+    value, combo = min(answers)
+    radius = ",30" if model == "max_coverage" else ""
+    exact = c.execute(
+        f"from petgraph_{model}_weighted_exact('@r',[0],{seeds},3{radius},{seeds},{weights}) order by site"
+    ).fetchall()
+    assert exact == [(seeds[i], abs(value), len(combos)) for i in combo], exact
+    print(model, exact)
+for size, p, reason in [
+    (24, 12, "1000000 combinations"),
+    (10, 5, "100000000 site-demand evaluations"),
+]:
+    try:
+        c.execute(
+            f"from petgraph_p_center_exact('@r',[],range({size})::integer[],{p})"
+        ).fetchall()
+    except duckdb.Error as exc:
+        assert reason in str(exc), exc
+    else:
+        raise AssertionError("exact search limit was ignored")

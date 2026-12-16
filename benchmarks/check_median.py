@@ -1,4 +1,4 @@
-"""Compare directed and undirected p-median swaps with exhaustive costs."""
+"""Check facility exchanges and three exact objectives against NetworkX."""
 
 import itertools
 import random
@@ -13,6 +13,7 @@ c = duckdb.connect(config={"allow_unsigned_extensions": True})
 c.execute("LOAD '{}'".format(sys.argv[1].replace("'", "''")))
 rng = random.Random(1618)
 checks = gap = improved = 0
+exact_checks = centers = center_gap = 0
 for trial in range(300):
     directed = trial % 2
     nodes = list(range(9))
@@ -82,4 +83,75 @@ for trial in range(300):
             gap += int(cost(plan) > optimum)
             improved += int(swaps > 0)
             checks += 1
+            # Recompute every feasible subset using independent forward distances.
+            combinations = list(itertools.combinations(choices, k))
+            radius = trial % 4
+            outcomes = []
+            for combo in combinations:
+                ids = sorted(keys[i] for i in combo)
+                distances = [
+                    min(dist[i][v] for i in set(existing).union(combo)) for v in nodes
+                ]
+                terms = [w * d for w, d in zip(weights, distances, strict=True)]
+                covered = sum(
+                    w for w, d in zip(weights, distances, strict=True) if d <= radius
+                )
+                outcomes.append((sum(terms), max(terms), -covered, ids))
+            for index, model in enumerate(["p_median", "p_center", "max_coverage"]):
+                obj, ids = min((o[index], o[3]) for o in outcomes)
+                args = params.copy()
+                if index == 2:
+                    args.insert(3, radius)
+                    obj = -obj
+                prefix = "petgraph_" + model + ("_weighted" if weighted else "")
+                expr = (
+                    prefix
+                    + "_exact"
+                    + suffix
+                    + "('@loc',"
+                    + ",".join("?" for _ in args)
+                    + ")"
+                )
+                query = (
+                    "select unnest(" + expr + ",recursive:=true)"
+                    if suffix
+                    else "from " + expr
+                )
+                query = "from (" + query + ") order by site"
+                result = c.execute(query, args).fetchall()
+                assert result == [(key, obj, len(combinations)) for key in ids], (
+                    trial,
+                    expr,
+                    result,
+                    obj,
+                    ids,
+                )
+                exact_checks += 1
+                if index == 1:
+                    local = c.execute(query.replace("_exact", ""), args).fetchall()
+                    chosen = {keys.index(row[0]) for row in local}
+                    assert len(chosen) == k and chosen <= choices
+
+                    def worst(group, outcomes=outcomes, keys=keys):
+                        target = sorted(keys[i] for i in group)
+                        return next(o[1] for o in outcomes if o[3] == target)
+
+                    value = worst(chosen)
+                    assert all(x[2] == value and x[1] >= value for x in local)
+                    assert all(
+                        worst((chosen - {i}) | {j}) >= value
+                        for i in chosen
+                        for j in choices - chosen
+                    )
+                    centers += 1
+                    center_gap += int(value > obj)
+
 print("p-median plans", checks, "improved", improved, "above optimum", gap)
+print(
+    "exact plans",
+    exact_checks,
+    "center local optima",
+    centers,
+    "above optimum",
+    center_gap,
+)
