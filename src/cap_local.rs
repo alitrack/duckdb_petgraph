@@ -152,26 +152,121 @@ pub(super) fn extra_starts(n: usize, p: usize) -> usize {
     }
 }
 
+// The three rankings only seed the search. The exact transportation objective
+// still decides every move and the final winner.
+pub(super) fn service_seeds(
+    first: usize,
+    p: usize,
+    sites: &[(NodeIndex, i64)],
+    demands: &[(NodeIndex, i64)],
+    arcs: &Routes,
+) -> Vec<Vec<usize>> {
+    if extra_starts(sites.len() - first, p) == 0 {
+        return Vec::new();
+    }
+    let mut choices = vec![0u128; demands.len()];
+    // Count distinct demand sets only for scarcity. Never remove a site
+    // from the feasible set: identical routes can still add independent capacity.
+    let mut profiles = HashSet::new();
+    for row in arcs {
+        // routes emits demand indices in sorted order, at most once per row.
+        let key = row.iter().map(|&(j, _)| j).collect::<Vec<_>>();
+        if profiles.insert(key) {
+            for &(j, _) in row {
+                choices[j] += 1;
+            }
+        }
+    }
+    drop(profiles);
+    let mut seeds = Vec::new();
+    for policy in 0..3 {
+        let mut selected = vec![false; sites.len()];
+        let mut cover = vec![0u128; demands.len()];
+        for row in &arcs[..first] {
+            for &(j, _) in row {
+                cover[j] += 1;
+            }
+        }
+        let mut seed = Vec::with_capacity(p);
+        for _ in 0..p {
+            let rank = |&id: &usize| {
+                let mut exclusive = 0u128;
+                let mut gain = 0u128;
+                let scale = 1_000_000u128;
+                for &(j, d) in &arcs[id] {
+                    let units = demands[j].1 as u128;
+                    gain += match policy {
+                        // Only reachable arcs are iterated, so their profile was counted.
+                        0 if cover[j] == 0 => {
+                            if choices[j] == 1 {
+                                exclusive += units;
+                            }
+                            units * scale / choices[j]
+                        }
+                        1 if cover[j] == 0 => units * scale,
+                        2 => units * ((scale as f64 / (1.0 + d)) as u128) / (1 + cover[j]),
+                        _ => 0,
+                    };
+                }
+                let cap = sites[id].1 as u128 * scale;
+                (
+                    exclusive.min(sites[id].1 as u128),
+                    gain.min(cap),
+                    gain,
+                    cap,
+                    Min(id),
+                )
+            };
+            let id = (first..sites.len())
+                .filter(|&id| !selected[id])
+                .max_by_key(rank)
+                .expect("validated candidate count");
+            selected[id] = true;
+            seed.push(id);
+            for &(j, _) in &arcs[id] {
+                cover[j] += 1;
+            }
+        }
+        seed.sort_unstable();
+        if !seeds.contains(&seed) {
+            seeds.push(seed);
+        }
+    }
+    seeds
+}
+
 pub(super) fn multistart(
     first: usize,
     end: usize,
     p: usize,
+    service: Option<Vec<Vec<usize>>>,
     mut evaluate: impl FnMut(Vec<usize>, i64) -> Result<Option<Plan>, ExtensionError>,
-) -> Result<(Plan, i64, i64), ExtensionError> {
+) -> Result<(Plan, i64, i64, usize), ExtensionError> {
     let (initial, mut swaps, mut doubles) = search_local(first, end, p, true, None, &mut evaluate)?;
     let mut best = Some(initial);
     let n = end - first;
     let count = extra_starts(n, p);
-    for k in 0..count {
-        let offset = k * n / count;
-        let mut seed: Vec<_> = (0..p).map(|i| first + (offset + i) % n).collect();
-        seed.sort_unstable();
+    let seeds = if let Some(mut sets) = service {
+        sets.retain(|seed| seed != &best.as_ref().unwrap().sites);
+        sets
+    } else {
+        (0..count)
+            .map(|k| {
+                let offset = k * n / count;
+                let mut seed: Vec<_> = (0..p).map(|i| first + (offset + i) % n).collect();
+                seed.sort_unstable();
+                seed
+            })
+            .collect()
+    };
+    let starts = 1 + seeds.len();
+    for seed in seeds {
         let (plan, s, d) = search_local(first, end, p, true, Some(seed), &mut evaluate)?;
         plan.consider(&mut best);
         swaps += s;
         doubles += d;
     }
-    Ok((best.unwrap(), swaps, doubles))
+    Ok((best.unwrap(), swaps, doubles, starts))
 }
 
 // Cache only fully scored plans. Keep a bounded payload per SQL invocation.
@@ -214,6 +309,20 @@ impl Memo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn seeds_preserve_capacity_and_skip_unreachable_demand() {
+        let sites = (0..6)
+            .map(|i| (NodeIndex::new(i), i as i64 + 1))
+            .collect::<Vec<_>>();
+        let demands = [(NodeIndex::new(6), 8), (NodeIndex::new(7), 1)];
+        let arcs = vec![vec![(0, 0.)]; 6];
+        assert_eq!(
+            service_seeds(0, 3, &sites, &demands, &arcs),
+            vec![vec![3, 4, 5]]
+        );
+        assert!(service_seeds(0, 2, &sites, &demands, &arcs).is_empty());
+        assert!(service_seeds(0, 5, &sites, &demands, &arcs).is_empty());
+    }
     #[test]
     fn bounds_are_strict_and_subset_specific() {
         let mut memo = Memo::default();

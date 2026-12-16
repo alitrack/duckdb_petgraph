@@ -328,3 +328,13 @@ for model in ("capacitated", "robust"):
             ), exc
         else:
             assert mode == "2swap"
+    rows = c.execute(
+        f"from petgraph_{model}_p_median_within_diverse('@r',[0],[3],?,?,3,?,?,3)",
+        [seeds[1:], cap, targets, [2] * 16],
+    ).fetchall()
+    assert sorted({r[1] for r in rows if r[6]}) == [seeds[i] for i in (2, 4, 6)]
+    offset = 15 if model == "robust" else 10
+    assert all(1 <= r[offset] <= 4 and 0 <= r[offset + 1] < r[7] for r in rows)
+    if model == "robust":
+        assert rows[0][9:12] == (seeds[2], 11, 21)
+    print("million-edge diverse", model, rows[0][7:])

@@ -148,6 +148,9 @@ fn entries() -> Vec<Row> {
             ("capacitated_failure_impact",", sites, capacities, demands, quantities",format!(", [{a}], [2], [{b}], [3]"),"site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta",0,"Reallocate after each site outage. Counts are units. Cost delta compares served shipments."),
             ("capacitated_failure_impact_within",", sites, capacities, demands, quantities, radius",format!(", [{a}], [2], [{b}], [3], 1"),"site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta",0,"Reallocate after each site outage. Counts are units. Cost delta compares served shipments."),
             (
+                "robust_p_median_diverse",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, worst_site, worst_served, worst_unmet, plans_pruned, outages_evaluated, double_swaps, starts, cache_hits, bound_hits",0,"Service-based starts with single and double swaps. Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
+            ("robust_p_median_within_diverse",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, worst_site, worst_served, worst_unmet, plans_pruned, outages_evaluated, double_swaps, starts, cache_hits, bound_hits",0,"Service-based starts with single and double swaps. Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
+            (
                 "robust_p_median_multistart",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, worst_site, worst_served, worst_unmet, plans_pruned, outages_evaluated, double_swaps, starts, cache_hits, bound_hits",0,"Deterministic multistart with single and double swaps. Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
             ("robust_p_median_within_multistart",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, worst_site, worst_served, worst_unmet, plans_pruned, outages_evaluated, double_swaps, starts, cache_hits, bound_hits",0,"Deterministic multistart with single and double swaps. Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
             (
@@ -159,6 +162,9 @@ fn entries() -> Vec<Row> {
             (
                 "robust_p_median_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked, worst_site, worst_served, worst_unmet",0,"Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
             ("robust_p_median_within_exact",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked, worst_site, worst_served, worst_unmet",0,"Maximize minimum service after any one active site closes, then normal service, then minimize normal cost."),
+            (
+                "capacitated_p_median_diverse",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, double_swaps, starts, cache_hits",0,"Service-based starts with single and double swaps. Maximize served units then minimize cost."),
+            ("capacitated_p_median_within_diverse",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, double_swaps, starts, cache_hits",0,"Service-based starts with single and double swaps. Maximize served units then minimize cost."),
             (
                 "capacitated_p_median_multistart",", existing, capacities, candidates, candidate_capacities, p, demands, quantities",format!(", [], [], [{a}], [2], 1, [{b}], [3]"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, double_swaps, starts, cache_hits",0,"Deterministic multistart with single and double swaps. Maximize served units then minimize cost."),
             ("capacitated_p_median_within_multistart",", existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius",format!(", [], [], [{a}], [2], 1, [{b}], [3], 2"),"demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, double_swaps, starts, cache_hits",0,"Deterministic multistart with single and double swaps. Maximize served units then minimize cost."),
@@ -497,6 +503,16 @@ fn entries() -> Vec<Row> {
     add("capacitated_failure_impact","table","graph, sites, capacities, demands, quantities","site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta","Reallocate after each site outage. Counts are units. Cost delta compares served shipments.","SELECT * FROM petgraph_capacitated_failure_impact('[(1,2,1)]',[1],[2],[2],[3]);".into());
     add("capacitated_failure_impact_within","table","graph, sites, capacities, demands, quantities, radius","site, baseline_load, baseline_served, baseline_unmet, served, unmet, added_unmet, lost, gained, reassigned, unreachable_unmet, capacity_unmet, baseline_cost, total_cost, cost_delta","Reallocate after each site outage. Counts are units. Cost delta compares served shipments.","SELECT * FROM petgraph_capacitated_failure_impact_within('[(1,2,1)]',[1],[2],[2],[3], 1);".into());
     add(
+        "robust_p_median_diverse",
+        "table",
+        "graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities",
+        "demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, worst_site, worst_served, worst_unmet, plans_pruned, outages_evaluated, double_swaps, starts, cache_hits, bound_hits",
+        "Service-based starts with single and double swaps. Maximize minimum service after any one active site closes, then normal service, then minimize normal cost.",
+        "SELECT * FROM petgraph_robust_p_median_diverse('[(1,2,1)]',[],[],[1],[2],1,[2],[3]);"
+            .into(),
+    );
+    add("robust_p_median_within_diverse","table","graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius","demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, worst_site, worst_served, worst_unmet, plans_pruned, outages_evaluated, double_swaps, starts, cache_hits, bound_hits","Service-based starts with single and double swaps. Maximize minimum service after any one active site closes, then normal service, then minimize normal cost.","SELECT * FROM petgraph_robust_p_median_within_diverse('[(1,2,1)]',[],[],[1],[2],1,[2],[3], 2);".into());
+    add(
         "robust_p_median_multistart",
         "table",
         "graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities",
@@ -536,6 +552,16 @@ fn entries() -> Vec<Row> {
             .into(),
     );
     add("robust_p_median_within_exact","table","graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius","demand, site, assigned, unmet, unit_cost, total_cost, is_new, combinations_checked, worst_site, worst_served, worst_unmet","Maximize minimum service after any one active site closes, then normal service, then minimize normal cost.","SELECT * FROM petgraph_robust_p_median_within_exact('[(1,2,1)]',[],[],[1],[2],1,[2],[3], 2);".into());
+    add(
+        "capacitated_p_median_diverse",
+        "table",
+        "graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities",
+        "demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, double_swaps, starts, cache_hits",
+        "Service-based starts with single and double swaps. Maximize served units then minimize cost.",
+        "SELECT * FROM petgraph_capacitated_p_median_diverse('[(1,2,1)]',[],[],[1],[2],1,[2],[3]);"
+            .into(),
+    );
+    add("capacitated_p_median_within_diverse","table","graph, existing, capacities, candidates, candidate_capacities, p, demands, quantities, radius","demand, site, assigned, unmet, unit_cost, total_cost, is_new, plans_evaluated, swaps, double_swaps, starts, cache_hits","Service-based starts with single and double swaps. Maximize served units then minimize cost.","SELECT * FROM petgraph_capacitated_p_median_within_diverse('[(1,2,1)]',[],[],[1],[2],1,[2],[3], 2);".into());
     add(
         "capacitated_p_median_multistart",
         "table",

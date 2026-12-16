@@ -574,3 +574,34 @@ not saved milliseconds. `check_assignment.py` independently enumerates the
 300 eight-choose-three problems with NetworkX. `test/sql/petgraph.test`
 includes a six-site example where restarts help, plus two numberings of a
 nine-site example showing that even multistart can miss the optimum.
+
+### Service-based versus cyclic starts
+
+Run `taskset -c 6 python benchmarks/multistart.py EXTENSION REP diverse`
+for REP 1 through 6 in separate processes. The optional flag pairs `_multistart`
+with `_diverse` on the same 100 seeded 12-choose-4 graphs per model. The script
+checks the `_2swap` lower bound and `_exact` upper bound outside the timed
+region. Each mode warms a full batch and alternates position across processes.
+Timing includes parsing, execution, column lookup and fetching all rows.
+Linux, DuckDB 2.0.1, one thread. `diverse_samples.jsonl` contains all 24
+batches with SHA-256, warmup and cumulative process high-water RSS in KiB.
+
+| Model | Mode | Exact matches | Starts | Proposals | Complete hits | Bound hits | Outage solves | Median batch ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| capacitated | multistart | 100 | 900 | 257776 | 220070 | 0 | 0 | 295.27 |
+| capacitated | diverse | 100 | 354 | 92318 | 65705 | 0 | 0 | 210.98 |
+| robust | multistart | 100 | 900 | 254504 | 34977 | 173717 | 83611 | 246.52 |
+| robust | diverse | 100 | 358 | 93450 | 5620 | 58557 | 43779 | 135.94 |
+
+All six paired times favored service-based starts for both models on this
+sample. The timings include all effects of changing the starting sets and
+skipping duplicates. They cannot isolate the cost of each ranking.
+
+`python benchmarks/check_relabel.py EXTENSION` assigns 300 distinct labelings
+to each of two synthetic nine-candidate networks. The first duplicates three
+broad service regions. Cyclic starts miss the 24-unit objective seven times.
+The second duplicates the three complementary sites. Both methods always serve
+42 on this sample. Service-based starts match the exact objective in all 600
+labelings, including reversed input order. These are two underlying networks.
+`check_assignment.py` also checks 300 eight-choose-three cases per objective
+against independent NetworkX enumeration.

@@ -15,6 +15,9 @@ if not __debug__:
     raise RuntimeError("assertions required")
 path = Path(sys.argv[1]).resolve()
 rep = int(sys.argv[2])
+if sys.argv[3:] not in ([], ["diverse"]):
+    raise ValueError("optional argument must be diverse")
+compare_service = bool(sys.argv[3:])
 c = duckdb.connect(config={"threads": 1, "allow_unsigned_extensions": True})
 c.execute("load '{}'".format(str(path).replace("'", "''")))
 rng = random.Random(1627)
@@ -55,6 +58,7 @@ def inspect_batch(data, model, mode):
     scores = []
     counts = {
         "proposals": 0,
+        "starts": 0,
         "cache_hits": 0,
         "bound_hits": 0,
         "outages": 0,
@@ -76,13 +80,17 @@ def inspect_batch(data, model, mode):
         if mode == "exact":
             continue
         starts = row.get("starts", 1)
-        assert starts == (9 if mode == "multistart" else 1)
+        if mode == "diverse":
+            assert 1 <= starts <= 4
+        else:
+            assert starts == (9 if mode == "multistart" else 1)
+        counts["starts"] += starts
         assert row["plans_evaluated"] == 42 + starts - 1 + 32 * (
             starts + row["swaps"]
         ) + 168 * (starts + row["double_swaps"])
         assert 0 <= row.get("cache_hits", 0) < row["plans_evaluated"]
         if model == "robust":
-            if mode == "multistart":
+            if mode in ("multistart", "diverse"):
                 assert 0 <= row["bound_hits"] <= row["plans_pruned"]
             assert (
                 0
@@ -104,9 +112,8 @@ samples = []
 for model in ("capacitated", "robust"):
     exact, _ = inspect_batch(batch(model, "exact"), model, "exact")
     results = {}
-    for position, mode in enumerate(
-        ("2swap", "multistart") if rep % 2 else ("multistart", "2swap")
-    ):
+    modes = ("multistart", "diverse") if compare_service else ("2swap", "multistart")
+    for position, mode in enumerate(modes if rep % 2 else reversed(modes)):
         start = time.perf_counter_ns()
         warm = batch(model, mode)
         warm_ms = (time.perf_counter_ns() - start) / 1e6
@@ -133,6 +140,15 @@ for model in ("capacitated", "robust"):
                 **counts,
             )
         )
+    if compare_service:
+        baseline, _ = inspect_batch(batch(model, "2swap"), model, "2swap")
+        assert all(
+            a <= d <= e and a <= m <= e
+            for a, d, m, e in zip(
+                baseline, results["diverse"], results["multistart"], exact, strict=True
+            )
+        )
+        continue
     assert all(
         a <= b <= e
         for a, b, e in zip(results["2swap"], results["multistart"], exact, strict=True)

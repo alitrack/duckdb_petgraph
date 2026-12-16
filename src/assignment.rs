@@ -15,8 +15,17 @@ pub(in super::super) enum Mode {
     RobustPair,
     Multi,
     RobustMulti,
+    Diverse,
+    RobustDiverse,
 }
 impl Mode {
+    fn layout(self) -> Self {
+        match self {
+            Self::Diverse => Self::Multi,
+            Self::RobustDiverse => Self::RobustMulti,
+            other => other,
+        }
+    }
     pub(in super::super) fn width(self) -> usize {
         match self {
             Self::Fixed => 6,
@@ -26,12 +35,13 @@ impl Mode {
             Self::RobustLocal => 14,
             Self::Pair => 10,
             Self::RobustPair => 15,
-            Self::Multi => 12,
-            Self::RobustMulti => 18,
+            Self::Multi | Self::Diverse => 12,
+            Self::RobustMulti | Self::RobustDiverse => 18,
         }
     }
 }
 pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, TypeId)> {
+    let mode = mode.layout();
     use TypeId::{BigInt, Double};
     let mut cols = vec![
         ("demand", id),
@@ -245,6 +255,8 @@ fn solve<T: petgraph::EdgeType>(
     let mut sites = validated(sites, &rev)?;
     let mut demands = validated(demands, &rev)?;
     demands.retain(|&(_, q)| q > 0);
+    let diverse = matches!(&plan, Some((_, _, Mode::Diverse | Mode::RobustDiverse)));
+    let plan = plan.map(|(input, p, mode)| (input, p, mode.layout()));
     let multi = matches!(&plan, Some((_, _, Mode::Multi | Mode::RobustMulti)));
     let pairs = matches!(
         &plan,
@@ -328,7 +340,13 @@ fn solve<T: petgraph::EdgeType>(
             "assignment exceeds 1000000 active site-demand pairs",
         ));
     }
-    let extra = if multi { local::extra_starts(n, p) } else { 0 };
+    // Service seed deduplication depends on the routes and the initial winner.
+    // Charge actual extra passes through Work instead of assuming all three run.
+    let extra = if multi && !diverse {
+        local::extra_starts(n, p)
+    } else {
+        0
+    };
     // At least the greedy rounds and one complete swap pass must fit.
     let weight = |k: usize| {
         if robust {
@@ -441,8 +459,12 @@ fn solve<T: petgraph::EdgeType>(
             }
             Ok(Some(plan))
         };
+    let mut starts = 1;
     let (plan, swaps, doubles) = if multi {
-        local::multistart(fixed, sites.len(), p, evaluate)?
+        let seeds = diverse.then(|| local::service_seeds(fixed, p, &sites, &demands, &arcs));
+        let (winner, s, d, count) = local::multistart(fixed, sites.len(), p, seeds, evaluate)?;
+        starts = count as i64;
+        (winner, s, d)
     } else if local {
         local::search_local(fixed, sites.len(), p, pairs, None, evaluate)?
     } else {
@@ -492,7 +514,7 @@ fn solve<T: petgraph::EdgeType>(
     }
     if multi {
         for row in &mut result {
-            row.starts = 1 + extra as i64;
+            row.starts = starts;
             row.hits = work.hits;
             row.bound_hits = work.bound_hits;
         }
@@ -660,7 +682,19 @@ pub(in super::super) fn table(
     mode: Mode,
 ) -> Result<TableFunctionBuilder, ExtensionError> {
     let planning = mode != Mode::Fixed;
-    let name = if mode == Mode::Multi {
+    let name = if mode == Mode::Diverse {
+        if bounded {
+            "petgraph_capacitated_p_median_within_diverse"
+        } else {
+            "petgraph_capacitated_p_median_diverse"
+        }
+    } else if mode == Mode::RobustDiverse {
+        if bounded {
+            "petgraph_robust_p_median_within_diverse"
+        } else {
+            "petgraph_robust_p_median_diverse"
+        }
+    } else if mode == Mode::Multi {
         if bounded {
             "petgraph_capacitated_p_median_within_multistart"
         } else {

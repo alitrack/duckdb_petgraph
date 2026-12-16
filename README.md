@@ -753,6 +753,48 @@ capacity sites and D positive demands, the limits are `S*D <= 1,000,000` and
 `S*S*D <= 10,000,000`, checked before shortest-path searches. See the
 [outage checks](benchmarks/README.md#capacity-constrained-outages).
 
+### Service-based starting sets
+
+Use `petgraph_capacitated_p_median_diverse` or `petgraph_robust_p_median_diverse`
+to search from one to four starting sets. For a radius use `_within_diverse`.
+Append `_bigint` or `_varchar` for typed graphs. Arguments, output columns,
+objectives and caches match `_multistart`.
+
+```sql
+SELECT DISTINCT site, starts, plans_evaluated, cache_hits
+FROM petgraph_capacitated_p_median_diverse(
+  '[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1),
+    (3, 10, 1), (3, 13, 1), (3, 16, 1), (3, 19, 1), (4, 16, 1), (4, 17, 1), (4, 18, 1),
+    (5, 10, 1), (5, 11, 1), (5, 12, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1),
+    (7, 13, 1), (7, 14, 1), (7, 15, 1), (8, 16, 1), (8, 17, 1), (8, 18, 1),
+    (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',
+  [], [], range(1,10)::int[],repeat([9],9),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1]) ORDER BY site;
+```
+
+Sites 3, 6 and 9 serve all 24 units in this example. Cyclic starts serve 21.
+The first search always runs `_2swap`. Three greedy rankings supply additional
+starting sets from the same forward distances. Each ranking adds one candidate
+at a time, accounting for fixed sites and previously chosen candidates.
+
+* Scarcity prioritizes uncovered demand with only one distinct reachable
+  coverage set, then weights demand inversely by the number of such sets.
+  Identical sets count once for scarcity even if costs or capacities differ.
+  Every physical site keeps its own capacity and can still be selected.
+* Coverage ranks newly reachable demand units.
+* Proximity discounts demand by both `1 + distance` and `1 + covering sites`.
+
+Seed rankings use fixed-point weights at scale 1,000,000. Very distant sites
+can receive zero proximity weight. Rankings prefer capacity-capped gains, then
+uncapped gains, capacity and lower business IDs. These are initial estimates.
+The existing flow solver scores the actual allocations. Duplicate sorted sets
+and sets matching the first local optimum are skipped. When at most two sites
+are selected or omitted, no extra starts are necessary. All actual proposals
+share the existing work limit, including cached and pruned combinations.
+
+This heuristic retains the first local optimum as a fallback when search
+completes. It can miss optima reached by other starts. Ties can still depend on
+business IDs. Use `_exact` when an optimality guarantee is required.
+
 ### Deterministic multistart placement
 
 `petgraph_capacitated_p_median_multistart` and `petgraph_robust_p_median_multistart`

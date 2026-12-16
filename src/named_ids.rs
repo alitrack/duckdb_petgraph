@@ -74,12 +74,16 @@ fn facility(op: u8) -> Option<median::Mode> {
 
 const PAIR: u8 = 39;
 const MSTART: u8 = 43;
+const DIVERSE: u8 = 47;
 const PAIR_WITHIN: u8 = 40;
 const MSTART_WITHIN: u8 = 44;
+const DIVERSE_WITHIN: u8 = 48;
 const RPAIR: u8 = 41;
 const RMSTART: u8 = 45;
+const RDIVERSE: u8 = 49;
 const RPAIR_WITHIN: u8 = 42;
 const RMSTART_WITHIN: u8 = 46;
+const RDIVERSE_WITHIN: u8 = 50;
 const N1: u8 = 37;
 const N1_WITHIN: u8 = 38;
 const LOCAL: u8 = 35;
@@ -90,8 +94,10 @@ fn assignment_mode(op: u8) -> assignment::Mode {
     match op {
         PAIR | PAIR_WITHIN => assignment::Mode::Pair,
         MSTART | MSTART_WITHIN => assignment::Mode::Multi,
+        DIVERSE | DIVERSE_WITHIN => assignment::Mode::Diverse,
         RPAIR | RPAIR_WITHIN => assignment::Mode::RobustPair,
         RMSTART | RMSTART_WITHIN => assignment::Mode::RobustMulti,
+        RDIVERSE | RDIVERSE_WITHIN => assignment::Mode::RobustDiverse,
         N1 | N1_WITHIN => assignment::Mode::RobustLocal,
         LOCAL | LOCAL_WITHIN => assignment::Mode::Local,
         ROBUST | ROBUST_WITHIN => assignment::Mode::Robust,
@@ -223,6 +229,38 @@ pub(super) fn register<const TEXT: bool>(
                 assignment::Mode::RobustLocal,
             )
             .function(read::<TEXT, N1_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "capacitated_p_median_diverse",
+                false,
+                assignment::Mode::Diverse,
+            )
+            .function(read::<TEXT, DIVERSE>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "capacitated_p_median_within_diverse",
+                true,
+                assignment::Mode::Diverse,
+            )
+            .function(read::<TEXT, DIVERSE_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "robust_p_median_diverse",
+                false,
+                assignment::Mode::RobustDiverse,
+            )
+            .function(read::<TEXT, RDIVERSE>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "robust_p_median_within_diverse",
+                true,
+                assignment::Mode::RobustDiverse,
+            )
+            .function(read::<TEXT, RDIVERSE_WITHIN>),
         )?;
         reg.register_scalar(
             assignment_fn(
@@ -537,15 +575,19 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | N1
             | PAIR
             | MSTART
+            | DIVERSE
             | RPAIR
             | RMSTART
+            | RDIVERSE
             | ROBUST_WITHIN
             | LOCAL_WITHIN
             | N1_WITHIN
             | PAIR_WITHIN
             | MSTART_WITHIN
+            | DIVERSE_WITHIN
             | RPAIR_WITHIN
             | RMSTART_WITHIN
+            | RDIVERSE_WITHIN
             | OUTAGE
             | OUTAGE_WITHIN
     ) || facility(OP).is_some()
@@ -710,15 +752,19 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 | N1
                 | PAIR
                 | MSTART
+                | DIVERSE
                 | RPAIR
                 | RMSTART
+                | RDIVERSE
                 | ROBUST_WITHIN
                 | LOCAL_WITHIN
                 | N1_WITHIN
                 | PAIR_WITHIN
                 | MSTART_WITHIN
+                | DIVERSE_WITHIN
                 | RPAIR_WITHIN
                 | RMSTART_WITHIN
+                | RDIVERSE_WITHIN
                 | OUTAGE
                 | OUTAGE_WITHIN
         ) {
@@ -746,8 +792,10 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     | N1_WITHIN
                     | PAIR_WITHIN
                     | MSTART_WITHIN
+                    | DIVERSE_WITHIN
                     | RPAIR_WITHIN
                     | RMSTART_WITHIN
+                    | RDIVERSE_WITHIN
             )
             .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
             if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
@@ -935,15 +983,19 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             | N1
             | PAIR
             | MSTART
+            | DIVERSE
             | RPAIR
             | RMSTART
+            | RDIVERSE
             | ROBUST_WITHIN
             | LOCAL_WITHIN
             | N1_WITHIN
             | PAIR_WITHIN
             | MSTART_WITHIN
+            | DIVERSE_WITHIN
             | RPAIR_WITHIN
             | RMSTART_WITHIN
+            | RDIVERSE_WITHIN
     ) {
         let child = resize(output, total)?;
         let cols: Vec<_> = (0..assignment_mode(OP).width() as u64)
