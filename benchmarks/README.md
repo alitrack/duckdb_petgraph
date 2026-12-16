@@ -142,3 +142,54 @@ Rust edge buffer reduced build peak, while the peak through one checked query
 remained essentially unchanged for list input. Row input reduced the two peaks
 by 29.18% and 18.29% relative to the previous list path. The sample does not
 cover typed IDs, multiple writers or a separate SQL count pass.
+
+## Node index and CSR experiments
+
+```sh
+cargo build --locked --release --example layout_probe
+cargo test --locked --release --example layout_probe
+taskset -c 6 python benchmarks/layout_runs.py /path/to/old/petgraph_ext.duckdb_extension /path/to/new/petgraph_ext.duckdb_extension target/release/examples/layout_probe
+```
+
+Use the actual Cargo target directory if overridden. [All 32 samples](layout_samples.jsonl)
+include binary SHA-256 digests. Each scale uses four rotating rounds with a fresh
+Linux amd64 process per arm on logical CPU 6. The directed graph has two arcs per
+node, offset 1 with cost 2 and offset 10 with cost 3, wrapping at the node count.
+Every run verifies the shortest distance from zero to every node. Entries below
+are medians. RSS is process resident memory immediately after construction and
+peak is the high-water mark through the first checked query.
+
+### DuckDB extension
+
+DuckDB 2.0.1, one thread. Both versions use begin, append and finish with known
+counts. Build includes SQL data generation. Query includes SQL checks for full
+coverage and exact distances. The old extension is `a9cd0dd`. The new extension
+uses the adaptive index. The input favors compact indexing. Shuffled or sparse
+IDs may switch to hashing. Capacity-based estimates include allocated but untouched
+slots and can exceed resident memory.
+
+| Edges | Index | Build ms | RSS MiB | Checked query ms | Peak MiB | Cache estimate MiB |
+|---:|---|---:|---:|---:|---:|---:|
+| 1,000,000 | Two hash maps | 59.55 | 121.97 | 55.24 | 155.16 | 42.00 |
+| 1,000,000 | Adaptive | 24.27 | 107.31 | 48.27 | 133.02 | 32.00 |
+| 10,000,000 | Two hash maps | 915.60 | 488.29 | 765.28 | 777.36 | 560.00 |
+| 10,000,000 | Adaptive | 209.98 | 382.08 | 660.05 | 635.78 | 512.00 |
+
+### Rust storage experiment
+
+Both petgraph backends receive the same pre-sorted, duplicate-free edge slice.
+The timer excludes input generation and sorting. DiGraph preallocates exact node
+and edge capacities. CSR uses `from_sorted_edges`. Input storage is dropped before
+sampling RSS. Peak includes the input. Dijkstra timing excludes verification.
+These arms omit DuckDB, ID maps and SQL output, so compare only within this table.
+
+| Edges | Storage | Build ms | RSS MiB | Dijkstra ms | Peak MiB |
+|---:|---|---:|---:|---:|---:|
+| 1,000,000 | DiGraph | 7.34 | 28.71 | 21.76 | 62.77 |
+| 1,000,000 | CSR | 6.41 | 17.40 | 20.36 | 51.34 |
+| 10,000,000 | DiGraph | 75.56 | 269.03 | 315.70 | 473.70 |
+| 10,000,000 | CSR | 63.13 | 154.72 | 277.98 | 359.26 |
+
+CSR reduced resident memory in this experiment. Its sorted constructor rejects
+parallel edges, as exercised by the example test. Supporting arbitrary SQL input
+would also require ordering and duplicate handling. Keep CSR experimental.

@@ -1,13 +1,13 @@
 use super::source::Task;
 use super::topology::Method;
-use super::{build_digraph, pagerank, DiGraph, HashMap, NodeIndex};
+use super::{build_digraph, pagerank, DiGraph, Forward, Reverse};
 use libduckdb_sys::*;
 use quack_rs::prelude::*;
 
 pub(super) fn shortest(
     g: &DiGraph<(), f64>,
-    ids: &HashMap<i32, NodeIndex>,
-    rev: &HashMap<NodeIndex, i32>,
+    ids: &Forward,
+    rev: &Reverse,
     from: i32,
     to: i32,
 ) -> Result<(String, f64), String> {
@@ -33,7 +33,7 @@ pub(super) fn shortest(
     }
 }
 
-pub(super) fn components(g: &DiGraph<(), f64>, rev: &HashMap<NodeIndex, i32>) -> Vec<(i32, i32)> {
+pub(super) fn components(g: &DiGraph<(), f64>, rev: &Reverse) -> Vec<(i32, i32)> {
     let mut result = Vec::with_capacity(g.node_count());
     // The recursive Tarjan implementation overflows the host stack on deep paths.
     for (id, component) in petgraph::algo::kosaraju_scc(g).into_iter().enumerate() {

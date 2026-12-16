@@ -31,13 +31,19 @@ impl StoredGraph {
                 id_to_ni,
                 ni_to_id,
                 ..
-            } => (graph.capacity(), id_to_ni.capacity() + ni_to_id.capacity()),
+            } => (
+                graph.capacity(),
+                id_to_ni.storage() + ni_to_id.0.capacity() * size_of::<i32>(),
+            ),
             CachedGraph::Undirected {
                 graph,
                 id_to_ni,
                 ni_to_id,
                 ..
-            } => (graph.capacity(), id_to_ni.capacity() + ni_to_id.capacity()),
+            } => (
+                graph.capacity(),
+                id_to_ni.storage() + ni_to_id.0.capacity() * size_of::<i32>(),
+            ),
         };
         let dictionary = match self.dictionary.as_deref() {
             None => 0,
@@ -49,10 +55,11 @@ impl StoredGraph {
         let bytes = size_of::<(String, StoredGraph)>()
             + name.len()
             + size_of::<DiGraph<(), f64>>()
-            + 2 * size_of::<HashMap<i32, NodeIndex>>()
+            + size_of::<Forward>()
+            + size_of::<Reverse>()
             + capacity.0 * size_of::<petgraph::graph::Node<()>>()
             + capacity.1 * size_of::<petgraph::graph::Edge<f64>>()
-            + maps * size_of::<(i32, NodeIndex)>()
+            + maps
             + dictionary;
         i64::try_from(bytes).map_err(|_| ExtensionError::new("cache size overflow"))
     }

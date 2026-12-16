@@ -6,7 +6,8 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(super) struct Builder {
     graph: DiGraph<(), f64>,
-    ids: HashMap<i32, NodeIndex>,
+    ids: Forward,
+    rev: Reverse,
 }
 impl Builder {
     pub(super) fn reserve(&mut self, n: usize) {
@@ -17,14 +18,13 @@ impl Builder {
             return Err("expected nonempty edge list with finite weights".into());
         }
         let g = &mut self.graph;
-        let u = *self.ids.entry(a).or_insert_with(|| g.add_node(()));
-        let v = *self.ids.entry(b).or_insert_with(|| g.add_node(()));
+        let u = self.ids.intern(a, &mut self.rev, g);
+        let v = self.ids.intern(b, &mut self.rev, g);
         g.add_edge(u, v, w);
         Ok(())
     }
     pub(super) fn publish(self, name: &str, directed: bool) -> Result<(), String> {
-        let Self { graph, ids } = self;
-        let rev = ids.iter().map(|(k, v)| (*v, *k)).collect();
+        let Self { graph, ids, rev } = self;
         super::publish_graph(name, (graph, ids, rev), directed, None).map_err(|e| e.to_string())?;
         Ok(())
     }

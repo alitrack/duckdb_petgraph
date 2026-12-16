@@ -1,9 +1,9 @@
-use super::{DiGraph, HashMap, NodeIndex};
+use super::{DiGraph, HashMap, NodeIndex, Reverse};
 
 // Weighted undirected projection. Keep each original edge once, including parallel edges.
 pub(super) fn communities(
     g: &DiGraph<(), f64>,
-    rev: &HashMap<NodeIndex, i32>,
+    rev: &Reverse,
 ) -> Result<Vec<(i32, i32)>, &'static str> {
     let mut n = g.node_count();
     let mut members: Vec<_> = (0..n).collect();

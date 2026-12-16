@@ -967,3 +967,30 @@ SELECT petgraph_abort_graph(getvariable('build10'))
 
 statement ok
 SELECT * FROM petgraph_drop_graph('staged')
+
+query I
+SELECT petgraph_cache([{src:0,dst:10,weight:3},{src:10,dst:1,weight:2}], 'holes11',1)
+----
+2
+
+statement error
+SELECT * FROM petgraph_dijkstra('@holes11',2)
+----
+not in graph
+
+query I
+SELECT petgraph_cache([{src:0,dst:10,weight:3},{src:10,dst:1,weight:2},{src:1,dst:2147483647,weight:2},{src:2147483647,dst:(-2147483648)::INT,weight:4},{src:(-2147483648)::INT,dst:0,weight:1}],'holes11',1)
+----
+5
+
+query II
+SELECT node,distance FROM petgraph_dijkstra('@holes11',0) ORDER BY distance
+----
+0	0
+10	3
+1	5
+2147483647	7
+-2147483648	11
+
+statement ok
+SELECT * FROM petgraph_drop_graph('holes11')

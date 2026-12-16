@@ -1,5 +1,4 @@
 use super::*;
-type Reverse = HashMap<NodeIndex, i32>;
 pub(super) fn connected_components(
     g: &UnGraph<(), f64>,
     ni_to_id: &Reverse,
@@ -165,7 +164,7 @@ pub(super) fn toposort(
 pub(super) fn neighbors(
     g: &DiGraph<(), f64>,
     ni_to_id: &Reverse,
-    id_to_ni: &HashMap<i32, NodeIndex>,
+    id_to_ni: &Forward,
     node: i32,
 ) -> Result<Vec<(i32, f64)>, ExtensionError> {
     let ni = *id_to_ni

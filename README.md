@@ -152,6 +152,20 @@ Use matching typed readers. Integer-only readers cannot decode these names.
 SCC uses iterative Kosaraju traversal to support deep graphs. Component numbers
 can differ from earlier releases even for the same partition.
 
+### Node index storage
+
+Each graph assigns internal node indexes in first-seen order. A vector maps those
+indexes back to integer IDs. The forward index starts as an offset vector. Its
+base is the first ID, or zero for an initial ID in `0..=16`. An ID below the base
+or at an offset of at least `16 + 2 * current_node_count` switches that graph to
+a hash map for the rest of the build. The transition preserves node order and
+leaves gaps absent. Input order can affect performance even for dense ID sets.
+BIGINT and VARCHAR graphs keep their original ID dictionaries.
+
+See the [index and CSR experiments](benchmarks/README.md#node-index-and-csr-experiments)
+for measurements on one and ten million edges. The production graph retains
+parallel edges and supports incremental construction.
+
 ### Building from rows without a full edge list
 
 For INTEGER node IDs, let DuckDB pass input chunks directly to an unpublished

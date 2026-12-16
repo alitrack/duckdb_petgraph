@@ -11,15 +11,25 @@ pub(super) enum Task {
 pub(super) fn distances<T: petgraph::EdgeType>(
     g: &petgraph::Graph<(), f64, T>,
     start: NodeIndex,
-    rev: &HashMap<NodeIndex, i32>,
+    rev: &Reverse,
 ) -> Result<Vec<(i32, f64)>, String> {
     let distances = algo::dijkstra(g, start, None, |edge| *edge.weight());
     if distances.values().any(|d| !d.is_finite()) {
         return Err("path cost overflow".into());
     }
     let mut rows: Vec<_> = rev
+        .0
         .iter()
-        .map(|(i, id)| (*id, distances.get(i).copied().unwrap_or(f64::INFINITY)))
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                *id,
+                distances
+                    .get(&NodeIndex::new(i))
+                    .copied()
+                    .unwrap_or(f64::INFINITY),
+            )
+        })
         .collect();
     rows.sort_unstable_by_key(|r| r.0);
     Ok(rows)
@@ -35,8 +45,8 @@ impl Task {
     pub(super) fn calculate(
         self,
         g: &DiGraph<(), f64>,
-        ids: &HashMap<i32, NodeIndex>,
-        rev: &HashMap<NodeIndex, i32>,
+        ids: &Forward,
+        rev: &Reverse,
         source: i32,
         params: Option<(f64, i32)>,
     ) -> Result<Vec<(i32, f64)>, String> {
@@ -140,7 +150,7 @@ pub(super) fn table(
 // identify one neighbor and self-loops never contribute to a degree.
 fn predict<T: petgraph::EdgeType>(
     g: &petgraph::Graph<(), f64, T>,
-    rev: &HashMap<NodeIndex, i32>,
+    rev: &Reverse,
     start: NodeIndex,
     task: Task,
 ) -> Vec<(i32, f64)> {

@@ -1,8 +1,8 @@
-use super::{DiGraph, HashMap, NodeIndex};
+use super::{DiGraph, NodeIndex, Reverse};
 
 pub(super) fn scores(
     g: &DiGraph<(), f64>,
-    ids: &HashMap<NodeIndex, i32>,
+    ids: &Reverse,
     alpha: f64,
     iterations: i32,
 ) -> Result<Vec<(i32, f64)>, &'static str> {
@@ -11,7 +11,7 @@ pub(super) fn scores(
 
 pub(super) fn compute(
     g: &DiGraph<(), f64>,
-    ids: &HashMap<NodeIndex, i32>,
+    ids: &Reverse,
     alpha: f64,
     iterations: i32,
     seed: Option<NodeIndex>,

@@ -22,20 +22,24 @@ use std::{
 // Global Graph Registry
 // ═══════════════════════════════════════════════
 
+#[path = "indexes.rs"]
+mod indexes;
+use indexes::{Forward, Reverse};
+
 #[derive(Clone)]
 enum CachedGraph {
     Directed {
         valid_path_weights: bool,
         graph: Arc<DiGraph<(), f64>>,
-        id_to_ni: Arc<HashMap<i32, NodeIndex>>,
-        ni_to_id: Arc<HashMap<NodeIndex, i32>>,
+        id_to_ni: Arc<Forward>,
+        ni_to_id: Arc<Reverse>,
         node_count: usize,
         edge_count: usize,
     },
     Undirected {
         graph: Arc<UnGraph<(), f64>>,
-        id_to_ni: Arc<HashMap<i32, NodeIndex>>,
-        ni_to_id: Arc<HashMap<NodeIndex, i32>>,
+        id_to_ni: Arc<Forward>,
+        ni_to_id: Arc<Reverse>,
         node_count: usize,
         edge_count: usize,
     },
@@ -68,8 +72,8 @@ static GRAPH_REGISTRY: LazyLock<RwLock<cache::Registry>> = LazyLock::new(Default
 // ═══════════════════════════════════════════════
 
 type EdgeList = Vec<(i32, i32, f64)>;
-type DiGraphParts = (DiGraph<(), f64>, HashMap<i32, NodeIndex>, HashMap<NodeIndex, i32>);
-type UnGraphParts = (UnGraph<(), f64>, HashMap<i32, NodeIndex>, HashMap<NodeIndex, i32>);
+type DiGraphParts = (DiGraph<(), f64>, Forward, Reverse);
+type UnGraphParts = (UnGraph<(), f64>, Forward, Reverse);
 
 fn parse_edges(raw: &str) -> std::result::Result<EdgeList, Box<dyn Error>> {
     let s = raw.trim();
@@ -112,30 +116,23 @@ fn parse_edges(raw: &str) -> std::result::Result<EdgeList, Box<dyn Error>> {
 }
 
 fn build_digraph(edges: &[(i32, i32, f64)]) -> DiGraphParts {
-    let mut g = DiGraph::<(), f64>::new();
-    let mut id_to_ni: HashMap<i32, NodeIndex> = HashMap::new();
-    for (src, dst, w) in edges {
-        let u = *id_to_ni.entry(*src).or_insert_with(|| g.add_node(()));
-        let v = *id_to_ni.entry(*dst).or_insert_with(|| g.add_node(()));
-        g.add_edge(u, v, *w);
+    let mut graph = DiGraph::with_capacity(0, edges.len());
+    let mut ids = Forward::default();
+    let mut rev = Reverse::default();
+    for &(a,b,w) in edges {
+        let u = ids.intern(a, &mut rev, &mut graph);
+        let v = ids.intern(b, &mut rev, &mut graph);
+        graph.add_edge(u, v, w);
     }
-    let ni_to_id: HashMap<NodeIndex, i32> = id_to_ni.iter().map(|(k, v)| (*v, *k)).collect();
-    (g, id_to_ni, ni_to_id)
+    (graph, ids, rev)
 }
 
 fn build_undigraph(edges: &[(i32, i32, f64)]) -> UnGraphParts {
-    let mut g = UnGraph::<(), f64>::new_undirected();
-    let mut id_to_ni: HashMap<i32, NodeIndex> = HashMap::new();
-    for (src, dst, w) in edges {
-        let u = *id_to_ni.entry(*src).or_insert_with(|| g.add_node(()));
-        let v = *id_to_ni.entry(*dst).or_insert_with(|| g.add_node(()));
-        g.add_edge(u, v, *w);
-    }
-    let ni_to_id: HashMap<NodeIndex, i32> = id_to_ni.iter().map(|(k, v)| (*v, *k)).collect();
-    (g, id_to_ni, ni_to_id)
+    let (graph, ids, rev) = build_digraph(edges);
+    (graph.into_edge_type(), ids, rev)
 }
 
-type Snapshot<G> = (Arc<G>, Arc<HashMap<i32, NodeIndex>>, Arc<HashMap<NodeIndex, i32>>);
+type Snapshot<G> = (Arc<G>, Arc<Forward>, Arc<Reverse>);
 
 const PATH_WEIGHT_ERROR: &str = "shortest path requires finite nonnegative weights";
 
@@ -1138,6 +1135,21 @@ pub unsafe extern "C" fn petgraph_ext_init_c_api(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_indexes_preserve_order_holes_and_sparse_extremes() {
+        let mut edges = vec![(0, 10, 2.), (0, 1, 3.), (10, 0, 1.)];
+        let (_, ids, rev) = build_digraph(&edges);
+        assert!(ids.is_dense());
+        assert!(ids.get(&2).is_none());
+        assert_eq!(rev.0, [0, 10, 1]);
+        edges.extend([(i32::MAX, i32::MIN, 1.), (1, -1, 1.), (0, 10, 3.)]);
+        let (g, ids, rev) = build_digraph(&edges);
+        assert!(!ids.is_dense());
+        assert_eq!(rev.0, [0, 10, 1, i32::MAX, i32::MIN, -1]);
+        assert_eq!(g.node_count(), rev.0.len());
+        for i in g.node_indices() { assert_eq!(ids[&rev[&i]], i); }
+    }
 
     #[test]
     fn weighted_step_splits_mass_and_redistributes_dangling_nodes() {

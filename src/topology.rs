@@ -10,7 +10,7 @@ impl Method {
     pub(super) fn run<T: petgraph::EdgeType>(
         self,
         g: &petgraph::Graph<(), f64, T>,
-        rev: &HashMap<NodeIndex, i32>,
+        rev: &Reverse,
     ) -> Result<Vec<(i32, i32)>, &'static str> {
         let simple = projection(g);
         let mut rows: Vec<_> = match self {
@@ -88,7 +88,7 @@ pub(super) fn table(
 // Visit by degree then external ID. One asynchronous change affects only incident
 // edges, increasing the global agreeing-edge count by votes(new) - votes(old) > 0.
 // This integer is bounded by the edge count, so a sweep eventually makes no changes.
-fn propagate(g: &UnGraph<(), ()>, rev: &HashMap<NodeIndex, i32>) -> Vec<(i32, i32)> {
+fn propagate(g: &UnGraph<(), ()>, rev: &Reverse) -> Vec<(i32, i32)> {
     let mut order: Vec<_> = g.node_indices().collect();
     let degrees: Vec<_> = g.node_indices().map(|i| g.neighbors(i).count()).collect();
     order.sort_unstable_by_key(|i| (degrees[i.index()], rev[i]));
@@ -150,7 +150,7 @@ fn projection<T: petgraph::EdgeType>(g: &petgraph::Graph<(), f64, T>) -> UnGraph
 // have its highest vertex in both forward neighborhoods.
 pub(super) fn triangles(
     g: &DiGraph<(), f64>,
-    rev: &HashMap<NodeIndex, i32>,
+    rev: &Reverse,
 ) -> Vec<(i32, u64, u64)> {
     let simple = projection(g);
     let degree: Vec<_> = simple
