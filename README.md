@@ -67,6 +67,47 @@ SELECT * FROM petgraph_build_graph(
 );
 ```
 
+### Grouped graph algorithms
+
+Use the same `LIST<STRUCT(src INTEGER, dst INTEGER, weight DOUBLE)>` for all four
+scalar functions. Each returns a list of records. An empty or NULL list returns
+`[]`, so `unnest` emits no rows for that group. NULL edge records or fields are errors.
+
+| Function | Record fields | Semantics |
+|---|---|---|
+| `petgraph_pagerank_list(edges, alpha, iterations)` | `node, score` | Directed, weighted |
+| `petgraph_shortest_path_list(edges, source, target)` | `path, weight` | Directed, one record per nonempty graph |
+| `petgraph_scc_list(edges)` | `node, scc_id` | Directed connectivity, ignores weights |
+| `petgraph_louvain_list(edges)` | `node, community_id` | Weighted undirected projection |
+
+```sql
+WITH graphs AS (
+    SELECT id, list({src: a, dst: b, weight: w} ORDER BY a,b,w) AS edges
+    FROM (VALUES ('A',10,20,2),('A',20,30,3),('A',10,30,10),('B',10,30,7)) t(id,a,b,w)
+    GROUP BY id
+)
+SELECT id, unnest(petgraph_shortest_path_list(edges,10,30), recursive := true)
+FROM graphs ORDER BY id;
+
+SELECT unnest(petgraph_scc_list(list({src:a,dst:b,weight:1} ORDER BY a,b)), recursive := true)
+FROM (VALUES (10,20),(20,10),(20,30)) e(a,b);
+
+SELECT unnest(petgraph_louvain_list(list({src:a,dst:b,weight:1} ORDER BY a,b)), recursive := true)
+FROM (VALUES (1,2),(2,3),(4,5),(5,6)) e(a,b);
+```
+
+Shortest paths use finite nonnegative weights. As in the table function, `path` is
+VARCHAR. Unreachable destinations yield `'[]'` and infinity. A missing endpoint in
+a nonempty graph raises an error. A named graph caches the weight check at creation.
+
+Louvain now treats each input edge as one undirected contribution. Parallel and
+reciprocal rows add weight. Self-loops contribute twice to degree. Weights and their
+sum must be finite and nonnegative. Zero-weight edges retain their endpoints.
+The algorithm contracts communities between levels and raises an error if a level
+fails to converge in 100 passes. These changes can alter earlier community results.
+The legacy named interface still expects a directed graph. Component and community
+IDs are local to a graph. Order the input list consistently for reproducible tie breaks.
+
 ## SQL API
 
 ### Data management
@@ -91,7 +132,7 @@ SELECT * FROM petgraph_build_graph(
 | `petgraph_closeness_centrality(graph)` | graph | (node INT, centrality DOUBLE) |
 | `petgraph_eigenvector_centrality(graph, iterations, tolerance)` | graph, max_iter, tolerance | (node INT, centrality DOUBLE) |
 | `petgraph_scc(graph)` | graph (directed) | (node INT, scc_id INT) |
-| `petgraph_louvain(graph)` | graph (directed) | (node INT, community_id INT) |
+| `petgraph_louvain(graph)` | directed input, undirected projection | (node INT, community_id INT) |
 | `petgraph_toposort(graph)` | graph (directed) | (order INT, node INT) |
 | `petgraph_is_cyclic(graph)` | graph (directed) | (is_cyclic INT) |
 | `petgraph_mst(graph)` | graph (undirected) | (src INT, dst INT, weight DOUBLE) |

@@ -25,6 +25,7 @@ use std::{
 
 enum CachedGraph {
     Directed {
+        valid_path_weights: bool,
         graph: Arc<DiGraph<(), f64>>,
         id_to_ni: Arc<HashMap<i32, NodeIndex>>,
         ni_to_id: Arc<HashMap<NodeIndex, i32>>,
@@ -117,10 +118,21 @@ fn build_undigraph(edges: &[(i32, i32, f64)]) -> UnGraphParts {
 
 type Snapshot<G> = (Arc<G>, Arc<HashMap<i32, NodeIndex>>, Arc<HashMap<NodeIndex, i32>>);
 
+const PATH_WEIGHT_ERROR: &str = "shortest path requires finite nonnegative weights";
+
+fn valid_path_weights(g: &DiGraph<(), f64>) -> bool {
+    g.raw_edges().iter().all(|e| e.weight.is_finite() && e.weight >= 0.)
+}
+
 fn resolve_digraph(param: &str) -> std::result::Result<Snapshot<DiGraph<(), f64>>, Box<dyn Error>> {
+    resolve_directed(param, false)
+}
+
+fn resolve_directed(param: &str, for_path: bool) -> std::result::Result<Snapshot<DiGraph<(), f64>>, Box<dyn Error>> {
     if let Some(name) = param.strip_prefix('@') {
         let reg = GRAPH_REGISTRY.read().map_err(|e| e.to_string())?;
         match reg.get(name) {
+            Some(CachedGraph::Directed { valid_path_weights: false, .. }) if for_path => Err(PATH_WEIGHT_ERROR.into()),
             Some(CachedGraph::Directed { graph, id_to_ni, ni_to_id, .. }) => Ok((
                 Arc::clone(graph), Arc::clone(id_to_ni), Arc::clone(ni_to_id),
             )),
@@ -130,6 +142,7 @@ fn resolve_digraph(param: &str) -> std::result::Result<Snapshot<DiGraph<(), f64>
     } else {
         let edges = parse_edges(param)?;
         let (g, ids, rev) = build_digraph(&edges);
+        if for_path && !valid_path_weights(&g) { return Err(PATH_WEIGHT_ERROR.into()); }
         Ok((Arc::new(g), Arc::new(ids), Arc::new(rev)))
     }
 }
@@ -224,7 +237,7 @@ fn build_petgraph_build_graph() -> Result<TableFunctionBuilder, ExtensionError> 
                 let (g, id_to_ni, ni_to_id) = build_digraph(&edges);
                 let nc = g.node_count();
                 let ec = g.edge_count();
-                (nc, ec, CachedGraph::Directed { graph: Arc::new(g), id_to_ni: Arc::new(id_to_ni), ni_to_id: Arc::new(ni_to_id), node_count: nc, edge_count: ec })
+                (nc, ec, CachedGraph::Directed { valid_path_weights: valid_path_weights(&g), graph: Arc::new(g), id_to_ni: Arc::new(id_to_ni), ni_to_id: Arc::new(ni_to_id), node_count: nc, edge_count: ec })
             } else {
                 let (g, id_to_ni, ni_to_id) = build_undigraph(&edges);
                 let nc = g.node_count();
@@ -346,18 +359,10 @@ fn build_petgraph_shortest_path() -> Result<TableFunctionBuilder, ExtensionError
             let graph_str = unsafe { bind.get_parameter_value(0) }.as_str_or("").to_string();
             let from = unsafe { bind.get_parameter_value(1) }.as_i64_or(0) as i32;
             let to = unsafe { bind.get_parameter_value(2) }.as_i64_or(0) as i32;
-            let (g, id_to_ni, ni_to_id) = resolve_digraph(&graph_str).map_err(|e| ExtensionError::new(e.to_string()))?;
+            let (g, id_to_ni, ni_to_id) = resolve_directed(&graph_str, true).map_err(|e| ExtensionError::new(e.to_string()))?;
 
-            let from_ni = *id_to_ni.get(&from).ok_or_else(|| ExtensionError::new(format!("node '{from}' not in graph")))?;
-            let to_ni = *id_to_ni.get(&to).ok_or_else(|| ExtensionError::new(format!("node '{to}' not in graph")))?;
-
-            let (total_weight, path) = match algo::astar(g.as_ref(), from_ni, |n| n == to_ni, |e| *e.weight(), |_| 0.0) {
-                Some((cost, nodes)) => {
-                    let ids: Vec<String> = nodes.iter().map(|n| ni_to_id.get(n).copied().unwrap_or(-1).to_string()).collect();
-                    (cost, format!("[{}]", ids.join(",")))
-                }
-                None => (f64::INFINITY, "[]".to_string()),
-            };
+            let (path, total_weight) = edge_lists::shortest(&g, &id_to_ni, &ni_to_id, from, to)
+                .map_err(ExtensionError::new)?;
             bind.add_result_column("path", TypeId::Varchar);
             bind.add_result_column("weight", TypeId::Double);
             Ok(SpState { path, weight: total_weight, done: false })
@@ -429,6 +434,8 @@ struct PrState { data: Vec<(i32, f64)>, offset: usize }
 
 #[path = "pagerank.rs"]
 mod pagerank;
+#[path = "edge_lists.rs"]
+mod edge_lists;
 
 fn build_petgraph_pagerank() -> Result<TableFunctionBuilder, ExtensionError> {
     TableFunctionBuilder::new("petgraph_pagerank")
@@ -515,11 +522,7 @@ fn build_petgraph_scc() -> Result<TableFunctionBuilder, ExtensionError> {
         .param(TypeId::Varchar)
         .with_state::<SccState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let sccs = algo::tarjan_scc(g.as_ref());
-            let mut data = Vec::new();
-            for (comp_id, scc) in sccs.iter().enumerate() {
-                for n in scc { data.push((ni_to_id.get(n).copied().unwrap_or(-1), comp_id as i32)); }
-            }
+            let data = edge_lists::components(&g, &ni_to_id);
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("scc_id", TypeId::Integer);
             Ok(SccState { data, offset: 0 })
@@ -705,55 +708,8 @@ fn build_petgraph_eigenvector_centrality() -> Result<TableFunctionBuilder, Exten
 // 12. petgraph_louvain
 // ═══════════════════════════════════════════════
 
-fn louvain_community(g: &DiGraph<(), f64>) -> Vec<usize> {
-    let n = g.node_count();
-    if n == 0 { return Vec::new(); }
-    let m = g.edge_count() as f64;
-    if m < 1.0 { return (0..n).collect(); }
-    let idx_to_node: Vec<NodeIndex> = g.node_indices().collect();
-    let node_to_idx: HashMap<NodeIndex, usize> = idx_to_node.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for (i, node) in idx_to_node.iter().enumerate() {
-        for neighbor in g.neighbors(*node) {
-            let weight = g.edges(*node).find(|e| g.edge_endpoints(e.id()).unwrap().1 == neighbor).map(|e| *e.weight()).unwrap_or(1.0);
-            if let Some(&ni) = node_to_idx.get(&neighbor) { adj[i].push((ni, weight)); }
-        }
-    }
-    let mut community: Vec<usize> = (0..n).collect();
-    for _pass in 0..20 {
-        let mut improved = false;
-        let mut comm_total = vec![0.0f64; n];
-        for (i, neighbors) in adj.iter().enumerate() {
-            for &(_j, w) in neighbors { comm_total[community[i]] += w; }
-        }
-        for i in 0..n {
-            let old_comm = community[i];
-            let mut comm_weight: HashMap<usize, f64> = HashMap::new();
-            let mut ki = 0.0f64;
-            for &(j, w) in &adj[i] { ki += w; *comm_weight.entry(community[j]).or_insert(0.0) += w; }
-            if ki == 0.0 { continue; }
-            let mut best_comm = old_comm;
-            let mut best_delta = 0.0f64;
-            let k_i_over_2m = ki / (2.0 * m);
-            for (&target_comm, &w_to_comm) in &comm_weight {
-                if target_comm == old_comm { continue; }
-                let sigma_tot = comm_total[target_comm];
-                let delta = (w_to_comm / m) - 2.0 * (sigma_tot / (2.0 * m)) * k_i_over_2m * 2.0;
-                if delta > best_delta { best_delta = delta; best_comm = target_comm; }
-            }
-            if best_comm != old_comm { community[i] = best_comm; improved = true; }
-        }
-        if !improved { break; }
-    }
-    let mut comm_map: HashMap<usize, usize> = HashMap::new();
-    let mut next_id = 0usize;
-    let mut result = vec![0usize; n];
-    for (i, &comm) in community.iter().enumerate() {
-        let compact = *comm_map.entry(comm).or_insert_with(|| { let id = next_id; next_id += 1; id });
-        result[i] = compact;
-    }
-    result
-}
+#[path = "community.rs"]
+mod community;
 
 // ═══════════════════════════════════════════════
 // 12a. petgraph_triangles
@@ -870,11 +826,7 @@ fn build_petgraph_louvain() -> Result<TableFunctionBuilder, ExtensionError> {
         .param(TypeId::Varchar)
         .with_state::<LvState, _>(|bind| {
             let (g, _, ni_to_id) = resolve_digraph(&unsafe { bind.get_parameter_value(0) }.as_str_or("")).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let communities = louvain_community(g.as_ref());
-            let mut data: Vec<(i32, i32)> = communities.iter().enumerate()
-                .map(|(i, &c)| { let ni = NodeIndex::new(i); (ni_to_id.get(&ni).copied().unwrap_or(i as i32), c as i32) })
-                .collect();
-            data.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+            let data = community::communities(&g, &ni_to_id).map_err(ExtensionError::new)?;
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("community_id", TypeId::Integer);
             Ok(LvState { data, offset: 0 })
@@ -1105,7 +1057,7 @@ fn build_petgraph_build_graph_list(
                     nc,
                     ec,
                     CachedGraph::Directed {
-                        graph: Arc::new(g),
+                        valid_path_weights: valid_path_weights(&g), graph: Arc::new(g),
                         id_to_ni: Arc::new(id_to_ni),
                         ni_to_id: Arc::new(ni_to_id),
                         node_count: nc,
@@ -1183,7 +1135,7 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
     reg!(build_petgraph_shortest_path());
     reg!(build_petgraph_connected_components());
     reg!(build_petgraph_pagerank());
-    pagerank::register(reg)?;
+    edge_lists::register(reg)?;
     reg!(build_petgraph_betweenness_centrality());
     reg!(build_petgraph_scc());
     reg!(build_petgraph_mst());
@@ -1236,7 +1188,7 @@ mod tests {
     fn cached_reads_share_snapshot_after_drop() {
         let (g, ids, rev) = build_digraph(&[(1, 2, 1.0)]);
         GRAPH_REGISTRY.write().unwrap().insert("snapshot".into(), CachedGraph::Directed {
-            graph: Arc::new(g), id_to_ni: Arc::new(ids), ni_to_id: Arc::new(rev),
+            valid_path_weights: valid_path_weights(&g), graph: Arc::new(g), id_to_ni: Arc::new(ids), ni_to_id: Arc::new(rev),
             node_count: 2, edge_count: 1,
         });
         let a = resolve_digraph("@snapshot").unwrap();

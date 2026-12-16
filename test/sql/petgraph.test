@@ -269,3 +269,86 @@ statement error
 SELECT * FROM petgraph_pagerank('[(0,1,-1)]',0.85,20)
 ----
 finite nonnegative
+
+query TR
+SELECT unnest(petgraph_shortest_path_list(list({src:a,dst:b,weight:w}),10,30),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) e(a,b,w)
+----
+[10,20,30]	5.0
+
+statement error
+SELECT * FROM petgraph_shortest_path('[(1,2,-1)]',1,2)
+----
+finite nonnegative
+
+query II
+SELECT node,scc_id FROM (SELECT unnest(petgraph_scc_list(list({src:a,dst:b,weight:1} ORDER BY i)),recursive:=true) FROM (VALUES (1,10,20),(2,20,10),(3,20,30)) e(i,a,b)) ORDER BY node
+----
+10	1
+20	1
+30	0
+
+query II
+SELECT node,community_id FROM (SELECT unnest(petgraph_louvain_list(list({src:a,dst:b,weight:10} ORDER BY a)),recursive:=true) FROM (VALUES (0,1),(1,2),(3,4),(4,5)) e(a,b)) ORDER BY node
+----
+0	0
+1	0
+2	0
+3	1
+4	1
+5	1
+
+query II
+SELECT * FROM petgraph_louvain('[(0,1,10),(1,2,10),(3,4,10),(4,5,10)]') ORDER BY node
+----
+0	0
+1	0
+2	0
+3	1
+4	1
+5	1
+
+query I
+SELECT count(DISTINCT community_id) FROM petgraph_louvain('[(1,2,1),(3,4,1e20)]')
+----
+2
+
+query II
+SELECT count(*),countif(path<>format('[{},{}]',i,i+1) OR weight<>i) FROM (SELECT i,unnest(petgraph_shortest_path_list(list({src:i,dst:i+1,weight:i}),i,i+1),recursive:=true) FROM (SELECT i::INTEGER i FROM range(4000) t(i)) GROUP BY i)
+----
+4000	0
+
+query III
+SELECT len(petgraph_shortest_path_list([],1,2)),len(petgraph_scc_list(NULL)),len(petgraph_louvain_list([]))
+----
+0	0	0
+
+query TR
+SELECT unnest(petgraph_shortest_path_list([{src:10,dst:20,weight:1}],20,10),recursive:=true)
+----
+[]	Infinity
+
+statement error
+SELECT petgraph_shortest_path_list([{src:10,dst:20,weight:1}],30,10)
+----
+node '30' not in graph
+
+statement error
+SELECT petgraph_louvain_list([{src:1,dst:2,weight:-1}])
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_scc_list([{src:1,dst:NULL,weight:1}])
+----
+NULL edge field
+
+statement ok
+SELECT * FROM petgraph_build_graph('bad_path','[(1,2,-1)]',1)
+
+statement error
+SELECT * FROM petgraph_shortest_path('@bad_path',1,2)
+----
+finite nonnegative
+
+statement ok
+SELECT * FROM petgraph_drop_graph('bad_path')
