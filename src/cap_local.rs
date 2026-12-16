@@ -1,4 +1,4 @@
-//! Greedy construction and best-improvement single swaps on sorted candidate indices.
+//! Greedy construction and best-improvement single and optional double swaps on sorted candidate indices.
 use super::*;
 
 pub(super) struct Plan {
@@ -48,12 +48,14 @@ pub(super) fn search_local(
     first: usize,
     end: usize,
     p: usize,
+    pairs: bool,
     mut evaluate: impl FnMut(Vec<usize>, i64) -> Result<Option<Plan>, ExtensionError>,
-) -> Result<(Plan, i64), ExtensionError> {
+) -> Result<(Plan, i64, i64), ExtensionError> {
     if p == end - first {
         return Ok((
             evaluate((first..end).collect(), 0)?
                 .ok_or_else(|| ExtensionError::new("missing all-sites plan"))?,
+            0,
             0,
         ));
     }
@@ -78,9 +80,10 @@ pub(super) fn search_local(
     }
     let mut current = current.ok_or_else(|| ExtensionError::new("no candidate plan"))?;
     let mut swaps = 0;
+    let mut doubles = 0;
     // For one addition the construction already checked the entire neighborhood.
     if p == 1 {
-        return Ok((current, 0));
+        return Ok((current, 0, 0));
     }
     loop {
         let mut next: Option<Plan> = None;
@@ -101,11 +104,35 @@ pub(super) fn search_local(
                 }
             }
         }
+        // Finish single swaps before exploring pairs. A successful double
+        // replacement returns to the single neighborhood on the next pass.
+        if next.is_none() && pairs && end - first - p >= 2 {
+            let unused: Vec<_> = (first..end)
+                .filter(|id| current.sites.binary_search(id).is_err())
+                .collect();
+            for (&x, &y) in unused.iter().tuple_combinations() {
+                for (i, j) in (0..p).tuple_combinations() {
+                    let mut ids = current.sites.clone();
+                    ids[i] = x;
+                    ids[j] = y;
+                    ids.sort_unstable();
+                    let floor = next.as_ref().unwrap_or(&current).score.0;
+                    if let Some(proposal) = evaluate(ids, floor)? {
+                        if proposal.score > current.score {
+                            proposal.consider(&mut next);
+                        }
+                    }
+                }
+            }
+            if next.is_some() {
+                doubles += 1;
+            }
+        }
         let Some(better) = next else { break };
         current = better;
         swaps += 1;
     }
-    Ok((current, swaps))
+    Ok((current, swaps, doubles))
 }
 #[cfg(test)]
 mod tests {

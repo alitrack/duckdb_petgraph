@@ -11,6 +11,8 @@ pub(in super::super) enum Mode {
     Local,
     Robust,
     RobustLocal,
+    Pair,
+    RobustPair,
 }
 impl Mode {
     pub(in super::super) fn width(self) -> usize {
@@ -20,6 +22,8 @@ impl Mode {
             Self::Local => 9,
             Self::Robust => 11,
             Self::RobustLocal => 14,
+            Self::Pair => 10,
+            Self::RobustPair => 15,
         }
     }
 }
@@ -33,7 +37,10 @@ pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, Ty
         ("unit_cost", Double),
         ("total_cost", Double),
     ];
-    if matches!(mode, Mode::Local | Mode::RobustLocal) {
+    if matches!(
+        mode,
+        Mode::Local | Mode::RobustLocal | Mode::Pair | Mode::RobustPair
+    ) {
         cols.extend([
             ("is_new", TypeId::Integer),
             ("plans_evaluated", BigInt),
@@ -45,15 +52,18 @@ pub(in super::super) fn columns(id: TypeId, mode: Mode) -> Vec<(&'static str, Ty
             ("combinations_checked", BigInt),
         ]);
     }
-    if matches!(mode, Mode::Robust | Mode::RobustLocal) {
+    if matches!(mode, Mode::Robust | Mode::RobustLocal | Mode::RobustPair) {
         cols.extend([
             ("worst_site", id),
             ("worst_served", BigInt),
             ("worst_unmet", BigInt),
         ]);
     }
-    if mode == Mode::RobustLocal {
+    if matches!(mode, Mode::RobustLocal | Mode::RobustPair) {
         cols.extend([("plans_pruned", BigInt), ("outages_evaluated", BigInt)]);
+    }
+    if matches!(mode, Mode::Pair | Mode::RobustPair) {
+        cols.push(("double_swaps", BigInt));
     }
     cols
 }
@@ -63,6 +73,7 @@ pub(in super::super) struct Allocation {
     new_site: bool,
     checked: i64,
     swaps: i64,
+    doubles: i64,
     pruned: i64,
     outages: i64,
     worst: (i32, i64, i64),
@@ -78,15 +89,18 @@ impl Allocation {
         i: usize,
         id: impl Fn(duckdb_vector, usize, i32),
     ) {
-        if matches!(v.len(), 9 | 14) {
+        if matches!(v.len(), 10 | 15) {
+            *duckdb_vector_get_data(v[v.len() - 1]).cast::<i64>().add(i) = self.doubles;
+        }
+        if matches!(v.len(), 9 | 10 | 14 | 15) {
             *duckdb_vector_get_data(v[8]).cast::<i64>().add(i) = self.swaps;
         }
-        if v.len() == 14 {
+        if v.len() >= 14 {
             *duckdb_vector_get_data(v[12]).cast::<i64>().add(i) = self.pruned;
             *duckdb_vector_get_data(v[13]).cast::<i64>().add(i) = self.outages;
         }
-        if matches!(v.len(), 11 | 14) {
-            let base = if v.len() == 14 { 9 } else { 8 };
+        if matches!(v.len(), 11 | 14 | 15) {
+            let base = if v.len() >= 14 { 9 } else { 8 };
             id(v[base], i, self.worst.0);
             *duckdb_vector_get_data(v[base + 1]).cast::<i64>().add(i) = self.worst.1;
             *duckdb_vector_get_data(v[base + 2]).cast::<i64>().add(i) = self.worst.2;
@@ -193,8 +207,19 @@ fn solve<T: petgraph::EdgeType>(
     let mut sites = validated(sites, &rev)?;
     let mut demands = validated(demands, &rev)?;
     demands.retain(|&(_, q)| q > 0);
-    let local = matches!(&plan, Some((_, _, Mode::Local | Mode::RobustLocal)));
-    let robust = matches!(&plan, Some((_, _, Mode::Robust | Mode::RobustLocal)));
+    let pairs = matches!(&plan, Some((_, _, Mode::Pair | Mode::RobustPair)));
+    let local = matches!(
+        &plan,
+        Some((
+            _,
+            _,
+            Mode::Local | Mode::RobustLocal | Mode::Pair | Mode::RobustPair
+        ))
+    );
+    let robust = matches!(
+        &plan,
+        Some((_, _, Mode::Robust | Mode::RobustLocal | Mode::RobustPair))
+    );
     let total = if robust {
         demands
             .iter()
@@ -270,7 +295,13 @@ fn solve<T: petgraph::EdgeType>(
         } else {
             0
         };
-        if (additions + pass) * demands.len() as u128 > 10_000_000 {
+        let choose_two = |x: usize| x as u128 * x.saturating_sub(1) as u128 / 2;
+        let pair_pass = if pairs {
+            choose_two(p) * choose_two(n - p) * weight(fixed + p)
+        } else {
+            0
+        };
+        if (additions + pass + pair_pass) * demands.len() as u128 > 10_000_000 {
             return Err(ExtensionError::new(
                 "local search exceeds 10000000 pair evaluations",
             ));
@@ -333,8 +364,8 @@ fn solve<T: petgraph::EdgeType>(
                 rows,
             }))
         };
-    let (plan, swaps) = if local {
-        local::search_local(fixed, sites.len(), p, evaluate)?
+    let (plan, swaps, doubles) = if local {
+        local::search_local(fixed, sites.len(), p, pairs, evaluate)?
     } else {
         let mut best = None;
         for combo in (fixed..sites.len()).combinations(p) {
@@ -344,6 +375,7 @@ fn solve<T: petgraph::EdgeType>(
         }
         (
             best.ok_or_else(|| ExtensionError::new("no assignment plan"))?,
+            0,
             0,
         )
     };
@@ -360,6 +392,7 @@ fn solve<T: petgraph::EdgeType>(
         for row in &mut result {
             row.checked = checked;
             row.swaps = swaps;
+            row.doubles = doubles;
             if let Some(id) = row.site {
                 row.new_site = selected.binary_search(&id).is_ok();
                 idle.remove(&id);
@@ -372,6 +405,7 @@ fn solve<T: petgraph::EdgeType>(
                     new_site: true,
                     checked,
                     swaps,
+                    doubles,
                     ..Default::default()
                 });
             }
@@ -540,7 +574,19 @@ pub(in super::super) fn table(
     mode: Mode,
 ) -> Result<TableFunctionBuilder, ExtensionError> {
     let planning = mode != Mode::Fixed;
-    let name = if mode == Mode::RobustLocal {
+    let name = if mode == Mode::Pair {
+        if bounded {
+            "petgraph_capacitated_p_median_within_2swap"
+        } else {
+            "petgraph_capacitated_p_median_2swap"
+        }
+    } else if mode == Mode::RobustPair {
+        if bounded {
+            "petgraph_robust_p_median_within_2swap"
+        } else {
+            "petgraph_robust_p_median_2swap"
+        }
+    } else if mode == Mode::RobustLocal {
         if bounded {
             "petgraph_robust_p_median_within"
         } else {

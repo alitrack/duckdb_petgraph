@@ -529,3 +529,24 @@ outages count the failures implied by the same proposals without pruning.
 [Raw samples](n1_local_samples.jsonl) include the extension SHA-256. The
 unpruned count gives a work comparison only. A separate unpruned executable
 was not timed. Capacities differ from the ordinary local benchmark.
+
+### Paired single and double exchange runs
+
+Run `taskset -c 6 python benchmarks/two_swap.py EXTENSION REP` with REP from 1
+through 6 in fresh Linux processes. Each process compares both methods in
+alternating order on the same 300 seeded eight-choose-three graphs per model.
+Each mode warms one full batch, then times 300 execute/fetchall calls including
+inline graph parsing. DuckDB 2.0.1, one thread. `two_swap_samples.jsonl` records
+24 batches with the binary hash and cumulative process high-water RSS in KiB.
+
+| Model | Moves | Proposals per batch | Outage solves | Median batch ms |
+|---|---|---:|---:|---:|
+| Capacity | Single | 11145 | 0 | 127.08 |
+| Capacity | Single and double | 20415 | 0 | 171.03 |
+| N-1 | Single | 11025 | 17089 | 125.22 |
+| N-1 | Single and double | 20160 | 27435 | 140.34 |
+
+`check_assignment.py` evaluates every three-site combination with NetworkX.
+Double exchanges closed all six ordinary and three N-1 objective gaps on this
+seed. The SQL suite separately exercises a remaining local optimum. Large
+candidate pools may exceed the double-pass budget even when singles fit.

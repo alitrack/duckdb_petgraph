@@ -72,6 +72,10 @@ fn facility(op: u8) -> Option<median::Mode> {
     })
 }
 
+const PAIR: u8 = 39;
+const PAIR_WITHIN: u8 = 40;
+const RPAIR: u8 = 41;
+const RPAIR_WITHIN: u8 = 42;
 const N1: u8 = 37;
 const N1_WITHIN: u8 = 38;
 const LOCAL: u8 = 35;
@@ -80,6 +84,8 @@ const ROBUST: u8 = 33;
 const ROBUST_WITHIN: u8 = 34;
 fn assignment_mode(op: u8) -> assignment::Mode {
     match op {
+        PAIR | PAIR_WITHIN => assignment::Mode::Pair,
+        RPAIR | RPAIR_WITHIN => assignment::Mode::RobustPair,
         N1 | N1_WITHIN => assignment::Mode::RobustLocal,
         LOCAL | LOCAL_WITHIN => assignment::Mode::Local,
         ROBUST | ROBUST_WITHIN => assignment::Mode::Robust,
@@ -211,6 +217,30 @@ pub(super) fn register<const TEXT: bool>(
                 assignment::Mode::RobustLocal,
             )
             .function(read::<TEXT, N1_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("capacitated_p_median_2swap", false, assignment::Mode::Pair)
+                .function(read::<TEXT, PAIR>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "capacitated_p_median_within_2swap",
+                true,
+                assignment::Mode::Pair,
+            )
+            .function(read::<TEXT, PAIR_WITHIN>),
+        )?;
+        reg.register_scalar(
+            assignment_fn("robust_p_median_2swap", false, assignment::Mode::RobustPair)
+                .function(read::<TEXT, RPAIR>),
+        )?;
+        reg.register_scalar(
+            assignment_fn(
+                "robust_p_median_within_2swap",
+                true,
+                assignment::Mode::RobustPair,
+            )
+            .function(read::<TEXT, RPAIR_WITHIN>),
         )?;
     }
     for bounded in [false, true] {
@@ -467,9 +497,13 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
             | ROBUST
             | LOCAL
             | N1
+            | PAIR
+            | RPAIR
             | ROBUST_WITHIN
             | LOCAL_WITHIN
             | N1_WITHIN
+            | PAIR_WITHIN
+            | RPAIR_WITHIN
             | OUTAGE
             | OUTAGE_WITHIN
     ) || facility(OP).is_some()
@@ -632,9 +666,13 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                 | ROBUST
                 | LOCAL
                 | N1
+                | PAIR
+                | RPAIR
                 | ROBUST_WITHIN
                 | LOCAL_WITHIN
                 | N1_WITHIN
+                | PAIR_WITHIN
+                | RPAIR_WITHIN
                 | OUTAGE
                 | OUTAGE_WITHIN
         ) {
@@ -660,6 +698,8 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
                     | ROBUST_WITHIN
                     | LOCAL_WITHIN
                     | N1_WITHIN
+                    | PAIR_WITHIN
+                    | RPAIR_WITHIN
             )
             .then(|| args[if planning { 8 } else { 5 }].read_f64(row));
             if matches!(OP, OUTAGE | OUTAGE_WITHIN) {
@@ -845,9 +885,13 @@ unsafe fn routes<const TEXT: bool, const OP: u8>(
             | ROBUST
             | LOCAL
             | N1
+            | PAIR
+            | RPAIR
             | ROBUST_WITHIN
             | LOCAL_WITHIN
             | N1_WITHIN
+            | PAIR_WITHIN
+            | RPAIR_WITHIN
     ) {
         let child = resize(output, total)?;
         let cols: Vec<_> = (0..assignment_mode(OP).width() as u64)

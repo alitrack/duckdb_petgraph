@@ -287,3 +287,21 @@ except duckdb.Error as exc:
     assert "local search exceeds 10000000" in str(exc), exc
 else:
     raise AssertionError("N-1 all-sites limit ignored")
+for model in ("capacitated", "robust"):
+    rows = c.execute(
+        f"from petgraph_{model}_p_median_within_2swap('@r',[0],[3],?,?,3,?,?,3)",
+        [seeds[1:], cap, targets, [2] * 16],
+    ).fetchall()
+    assert sorted({r[1] for r in rows if r[6]}) == [seeds[i] for i in (2, 4, 6)]
+    assert {(r[7], r[8], r[-1]) for r in rows} == {(48, 0, 0)}
+    if model == "robust":
+        assert rows[0][9:12] == (seeds[2], 11, 21)
+    print("million-edge two-swap", model, rows[0][7:])
+    try:
+        c.execute(
+            f"from petgraph_{model}_p_median_2swap('@r',[],[],range(100)::int[],repeat([1],100),4,range(100)::int[],repeat([1],100))"
+        ).fetchall()
+    except duckdb.Error as exc:
+        assert "local search exceeds 10000000" in str(exc), exc
+    else:
+        raise AssertionError("two-swap work limit ignored")

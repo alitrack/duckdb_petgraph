@@ -753,6 +753,30 @@ capacity sites and D positive demands, the limits are `S*D <= 1,000,000` and
 `S*S*D <= 10,000,000`, checked before shortest-path searches. See the
 [outage checks](benchmarks/README.md#capacity-constrained-outages).
 
+### Optional two-site exchanges
+
+Use `petgraph_capacitated_p_median_2swap` or `petgraph_robust_p_median_2swap`
+when improving a single-swap solution justifies extra work. For a radius use
+`_within_2swap`. Append `_bigint` or `_varchar` for typed graphs. Arguments
+and objectives match the corresponding single-swap functions.
+
+```sql
+SELECT sum(assigned),sum(unmet),sum(total_cost),min(swaps),min(double_swaps),min(plans_evaluated)
+FROM petgraph_capacitated_p_median_2swap('[(1, 11, 1), (1, 12, 1), (1, 13, 1), (1, 14, 1), (1, 15, 1), (1, 16, 1), (2, 17, 1), (2, 18, 1), (2, 19, 1), (2, 20, 1), (3, 11, 1), (3, 12, 1), (3, 13, 1), (3, 17, 1), (3, 18, 1), (3, 21, 1), (4, 14, 1), (4, 15, 1), (4, 16, 1), (4, 19, 1), (4, 20, 1), (4, 22, 1)]',[],[],[1,2,3,4],[6,6,6,6],2,range(11,23)::int[],repeat([1],12));
+-- 12 served, 0 unmet, cost 12, 1 move, 1 double, 17 proposals
+```
+
+Single swaps alone serve 10 here. After exhausting strict single-site
+improvements, the search tests every replacement of two new sites with two
+unused candidates. It takes the best strict improvement, breaks ties by sorted
+site IDs and resumes single swaps. Existing sites stay fixed. `swaps` counts
+accepted moves and the appended `double_swaps` counts the two-site subset.
+Each double pass adds `C(p,2) * C(n-p,2)` proposals for n candidates.
+The same 10 million pair evaluation limit applies across all passes, including
+pruned proposals. Over-budget calls fail explicitly. Use `_exact` when global
+optimality is required and the enumeration fits its limits. The SQL suite
+includes a six-candidate case where a three-site change serves 24 instead of 21.
+
 ### N-1 robust placement by local search
 
 Use `petgraph_robust_p_median` with the same arguments as the exact N-1

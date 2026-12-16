@@ -434,6 +434,7 @@ def robust_score(connection, values, ending):
 
 gaps = Counter()
 risk_gaps = Counter()
+fixed_cases = [[], []]
 for trial in range(300):
     edges = [
         (u, v, rng.randrange(1, 20))
@@ -471,11 +472,16 @@ for trial in range(300):
     risk_gaps[label] += 1
     if local_n1[:3] != optimal_n1[:3] and risk_gaps[label] == 1:
         print("first gap", trial, local_n1[:5], optimal_n1[:5])
+    pair = score_plan(c, args, "_2swap")
+    resilient_pair = robust_score(c, args, "_2swap")
+    assert pair[:2] == optimum[:2] and resilient_pair[:3] == optimal_n1[:3]
+    if heuristic[:2] != pair[:2]:
+        fixed_cases[0].append(trial)
+    if local_n1[:3] != resilient_pair[:3]:
+        fixed_cases[1].append(trial)
     for choice in itertools.combinations(range(8), 3):
         ordinary_neighbor = len(set(choice) - set(heuristic[2])) == 1
         robust_distance = len(set(choice) - set(local_n1[3]))
-        if not ordinary_neighbor and robust_distance > 1:
-            continue
         network = nx.DiGraph()
         for u in choice:
             network.add_edge("s", u, capacity=capacities[u], weight=0)
@@ -488,17 +494,28 @@ for trial in range(300):
         normal_score = (sum(flow["s"].values()), -nx.cost_of_flow(network, flow))
         if ordinary_neighbor:
             assert normal_score <= (heuristic[0], -heuristic[1])
+        assert normal_score <= (pair[0], -pair[1])
+        if list(choice) == pair[2]:
+            assert normal_score == (pair[0], -pair[1])
+        outages_for_choice = []
+        for closed in choice:
+            reduced = network.copy()
+            reduced.remove_node(closed)
+            outages_for_choice.append(
+                (nx.maximum_flow_value(reduced, "s", "t"), closed)
+            )
+        floor, failed = min(outages_for_choice)
+        assert (floor, *normal_score) <= resilient_pair[:3]
+        if list(choice) == resilient_pair[3]:
+            assert (floor, *normal_score, failed) == (
+                *resilient_pair[:3],
+                resilient_pair[4],
+            )
         if robust_distance <= 1:
-            outages_for_choice = []
-            for closed in choice:
-                reduced = network.copy()
-                reduced.remove_node(closed)
-                outages_for_choice.append(
-                    (nx.maximum_flow_value(reduced, "s", "t"), closed)
-                )
-            floor, failed = min(outages_for_choice)
             assert (floor, *normal_score) <= local_n1[:3]
             if robust_distance == 0:
                 assert (floor, *normal_score) == local_n1[:3] and failed == local_n1[4]
 print("N-1 eight choose three", risk_gaps)
 print("eight choose three", gaps)
+assert list(map(len, fixed_cases)) == [6, 3]
+print("pair matches 300 per model, improved trials", fixed_cases)
