@@ -265,3 +265,25 @@ except duckdb.Error as exc:
     assert "local search exceeds 10000000" in str(exc), exc
 else:
     raise AssertionError("local work limit ignored")
+
+rows = c.execute(
+    "from petgraph_robust_p_median_within('@r',[0],[3],?,?,3,?,?,3)",
+    [seeds[1:], cap, targets, [2] * 16],
+).fetchall()
+assert sorted({r[1] for r in rows if r[6]}) == [seeds[i] for i in (2, 4, 6)]
+(stats,) = {r[7:] for r in rows}
+assert stats[:5] == (30, 0, seeds[2], 11, 21) and stats[5] > 0 and stats[6] < 100
+assert (
+    sum(r[2] for r in rows),
+    sum(r[3] for r in rows),
+    sum(r[5] or 0 for r in rows),
+) == (15, 17, 37)
+print("million-edge N-1 local", stats)
+try:
+    c.execute(
+        "from petgraph_robust_p_median('@r',[],[],range(101)::int[],repeat([1],101),101,range(1000)::int[],repeat([1],1000))"
+    ).fetchall()
+except duckdb.Error as exc:
+    assert "local search exceeds 10000000" in str(exc), exc
+else:
+    raise AssertionError("N-1 all-sites limit ignored")

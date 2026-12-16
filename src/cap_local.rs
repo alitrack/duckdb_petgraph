@@ -16,22 +16,30 @@ impl Plan {
         }
     }
 }
-// Count every flow solve, including repeated subsets. Never return a partial
+// Count every proposed plan, including repeated and pruned subsets. Never return a partial
 // neighborhood as a local optimum when the work allowance runs out.
 #[derive(Default)]
 pub(super) struct Work {
     pub evaluations: i64,
+    pub pruned: i64,
+    pub outages: i64,
     pairs: usize,
 }
 impl Work {
-    pub fn charge(&mut self, sites: usize, demands: usize) -> Result<(), ExtensionError> {
-        let amount = sites * demands; // bounded by the one-million-pair input check
-        if amount > 10_000_000 - self.pairs {
+    pub fn charge(
+        &mut self,
+        sites: usize,
+        demands: usize,
+        robust: bool,
+    ) -> Result<(), ExtensionError> {
+        // Reserve the entire neighborhood of failures, independent of pruning order.
+        let amount = sites as u128 * demands as u128 * if robust { sites as u128 } else { 1 };
+        if amount > (10_000_000 - self.pairs) as u128 {
             return Err(ExtensionError::new(
                 "local search exceeds 10000000 pair evaluations",
             ));
         }
-        self.pairs += amount;
+        self.pairs += amount as usize;
         self.evaluations += 1;
         Ok(())
     }
@@ -40,22 +48,30 @@ pub(super) fn search_local(
     first: usize,
     end: usize,
     p: usize,
-    mut evaluate: impl FnMut(Vec<usize>) -> Result<Plan, ExtensionError>,
+    mut evaluate: impl FnMut(Vec<usize>, i64) -> Result<Option<Plan>, ExtensionError>,
 ) -> Result<(Plan, i64), ExtensionError> {
     if p == end - first {
-        return Ok((evaluate((first..end).collect())?, 0));
+        return Ok((
+            evaluate((first..end).collect(), 0)?
+                .ok_or_else(|| ExtensionError::new("missing all-sites plan"))?,
+            0,
+        ));
     }
     let mut current = None;
     for _ in 0..p {
         let chosen = current
             .as_ref()
             .map_or(&[][..], |x: &Plan| x.sites.as_slice());
-        let mut next = None;
+        let mut next: Option<Plan> = None;
         for id in first..end {
             if let Err(pos) = chosen.binary_search(&id) {
                 let mut ids = chosen.to_vec();
                 ids.insert(pos, id);
-                evaluate(ids)?.consider(&mut next);
+                // A partial construction competes only with other additions in this round.
+                let floor = next.as_ref().map_or(0, |x| x.score.0);
+                if let Some(plan) = evaluate(ids, floor)? {
+                    plan.consider(&mut next);
+                }
             }
         }
         current = next;
@@ -67,7 +83,7 @@ pub(super) fn search_local(
         return Ok((current, 0));
     }
     loop {
-        let mut next = None;
+        let mut next: Option<Plan> = None;
         for incoming in first..end {
             if current.sites.binary_search(&incoming).is_ok() {
                 continue;
@@ -76,7 +92,10 @@ pub(super) fn search_local(
                 let mut ids = current.sites.clone();
                 ids[pos] = incoming;
                 ids.sort_unstable();
-                let proposal = evaluate(ids)?;
+                let floor = next.as_ref().unwrap_or(&current).score.0;
+                let Some(proposal) = evaluate(ids, floor)? else {
+                    continue;
+                };
                 if proposal.score > current.score {
                     proposal.consider(&mut next);
                 }
@@ -92,12 +111,19 @@ pub(super) fn search_local(
 mod tests {
     use super::*;
     #[test]
+    fn robust_work_includes_failed_sites() {
+        let mut work = Work::default();
+        work.charge(100, 1000, true).unwrap();
+        assert!(work.charge(1, 1, true).is_err());
+        assert!(Work::default().charge(1000000, 1, true).is_err());
+    }
+    #[test]
     fn work_limit_fails_before_extra_solve() {
         let mut work = Work::default();
         for _ in 0..10 {
-            work.charge(1000, 1000).unwrap();
+            work.charge(1000, 1000, false).unwrap();
         }
-        assert!(work.charge(1, 1).is_err());
+        assert!(work.charge(1, 1, false).is_err());
         assert_eq!(work.evaluations, 10);
     }
 }

@@ -9,7 +9,9 @@ import duckdb
 import networkx as nx
 
 
-def local_reference(pool, p, sites, keys, fixed, capacities, net, options, scores):
+def local_reference(
+    pool, p, sites, keys, fixed, capacities, net, options, scores, n1=False
+):
     def reference(subset):
         if subset not in scores:
             network = net.copy()
@@ -25,6 +27,14 @@ def local_reference(pool, p, sites, keys, fixed, capacities, net, options, score
                 -sum(flow_ref["start"].values()),
                 nx.cost_of_flow(network, flow_ref) / 4,
             )
+            if n1:
+                # Always finish every outage, even for proposals that cannot win.
+                service = []
+                for u in list(network["start"]):
+                    reduced = network.copy()
+                    reduced.remove_node(u)
+                    service.append(nx.maximum_flow_value(reduced, "start", "end"))
+                scores[subset] = (-min(service), *scores[subset])
         return scores[subset], subset
 
     local = ()
@@ -59,6 +69,7 @@ if not __debug__:
 c = duckdb.connect(config={"allow_unsigned_extensions": True})
 c.execute("LOAD '{}'".format(sys.argv[1].replace("'", "''")))
 local_stats = Counter()
+n1_stats = Counter()
 rng = random.Random(1620)
 checks = shortages = splits = 0
 plans = idle = short = 0
@@ -280,7 +291,18 @@ for trial in range(150):
             local_stats["higher_cost_same_service"] += int(
                 scores[local][0] == neg and scores[local][1] > objective
             )
-            for kind in ("exact", "local", "robust"):
+            guaranteed = {tuple(row[3]): row[:3] for row in resilient}
+            risk_site = {tuple(row[3]): row[4] for row in resilient}
+            choice, exchanges, proposals = local_reference(
+                pool, p, sites, keys, fixed, capacities, net, options, guaranteed, True
+            )
+            risk, served_neg, fee = guaranteed[choice]
+            n1_stats["cases"] += 1
+            n1_stats["changed_by_swap"] += int(exchanges > 0)
+            n1_stats["suboptimal"] += int(
+                (risk, served_neg, fee) != (worst, normal, expense)
+            )
+            for kind in ("exact", "local", "robust", "n1"):
                 robust = kind == "robust"
                 query = sql
                 expected_count = len(options)
@@ -292,6 +314,12 @@ for trial in range(150):
                     neg, objective = scores[local]
                     winner = list(local)
                     expected_count = effort
+                elif kind == "n1":
+                    query = sql.replace(
+                        "capacitated_p_median", "robust_p_median"
+                    ).replace("_exact", "")
+                    neg, objective, winner = served_neg, fee, list(choice)
+                    expected_count = proposals
                 rows = c.execute(query, args).fetchall()
                 if robust:
                     assert all(
@@ -301,6 +329,22 @@ for trial in range(150):
                     robust_count += 1
                 elif kind == "local":
                     assert all(row[8:] == (passes,) for row in rows)
+                elif kind == "n1":
+                    (stats,) = {row[8:] for row in rows}
+                    assert stats[:4] == (
+                        exchanges,
+                        risk_site[choice],
+                        -risk,
+                        sum(needs) + risk,
+                    ), (query, args, stats, choice)
+                    skipped, solves = stats[-2:]
+                    full = (fixed + p) * proposals
+                    if p != len(pool):
+                        full -= sum((len(pool) - k + 1) * (p - k) for k in range(1, p))
+                    assert 0 <= skipped < proposals <= solves <= full
+                    n1_stats.update(
+                        proposals=proposals, pruned=skipped, solves=solves, full=full
+                    )
                 rows = [row[:8] for row in rows]
                 assert sorted({r[1] for r in rows if r[6]}) == winner, (
                     op,
@@ -361,6 +405,7 @@ print("capacitated plans", plans, "with idle sites", idle, "with unmet", short)
 print("assignment plans", checks, "with unmet", shortages, "with split service", splits)
 print("individual capacitated outages", outages)
 print("local", local_stats)
+print("unpruned N-1 reference", n1_stats)
 
 
 def score_plan(connection, values, ending):
@@ -372,7 +417,23 @@ def score_plan(connection, values, ending):
 
 # Eight candidates give three-site plans room to get stuck at local optima.
 rng = random.Random(1624)
+
+
+def robust_score(connection, values, ending):
+    extra = (
+        "0,0,0,0"
+        if ending
+        else "min(plans_evaluated),min(swaps),min(plans_pruned),min(outages_evaluated)"
+    )
+    row = connection.execute(
+        f"select min(worst_served),sum(assigned),-coalesce(sum(total_cost),0),list(distinct site order by site) filter(is_new=1),min(worst_site),{extra} from petgraph_robust_p_median{ending}(?,[],[],?,?,3,?,?)",
+        values,
+    ).fetchall()[0]
+    return row
+
+
 gaps = Counter()
+risk_gaps = Counter()
 for trial in range(300):
     edges = [
         (u, v, rng.randrange(1, 20))
@@ -394,8 +455,26 @@ for trial in range(300):
         gaps["higher cost"] += 1
     else:
         gaps["matched objective"] += 1
+    optimal_n1 = robust_score(c, args, "_exact")
+    local_n1 = robust_score(c, args, "")
+    assert optimal_n1[:3] >= local_n1[:3]
+    label = next(
+        (
+            label
+            for label, x, y in zip(
+                ("lower worst", "lower normal", "higher cost"), local_n1, optimal_n1
+            )
+            if x != y
+        ),
+        "matched objective",
+    )
+    risk_gaps[label] += 1
+    if local_n1[:3] != optimal_n1[:3] and risk_gaps[label] == 1:
+        print("first gap", trial, local_n1[:5], optimal_n1[:5])
     for choice in itertools.combinations(range(8), 3):
-        if len(set(choice) - set(heuristic[2])) != 1:
+        ordinary_neighbor = len(set(choice) - set(heuristic[2])) == 1
+        robust_distance = len(set(choice) - set(local_n1[3]))
+        if not ordinary_neighbor and robust_distance > 1:
             continue
         network = nx.DiGraph()
         for u in choice:
@@ -406,8 +485,20 @@ for trial in range(300):
         for v, need in enumerate(needs, 10):
             network.add_edge(v, "t", capacity=need, weight=0)
         flow = nx.max_flow_min_cost(network, "s", "t")
-        assert (sum(flow["s"].values()), -nx.cost_of_flow(network, flow)) <= (
-            heuristic[0],
-            -heuristic[1],
-        )
+        normal_score = (sum(flow["s"].values()), -nx.cost_of_flow(network, flow))
+        if ordinary_neighbor:
+            assert normal_score <= (heuristic[0], -heuristic[1])
+        if robust_distance <= 1:
+            outages_for_choice = []
+            for closed in choice:
+                reduced = network.copy()
+                reduced.remove_node(closed)
+                outages_for_choice.append(
+                    (nx.maximum_flow_value(reduced, "s", "t"), closed)
+                )
+            floor, failed = min(outages_for_choice)
+            assert (floor, *normal_score) <= local_n1[:3]
+            if robust_distance == 0:
+                assert (floor, *normal_score) == local_n1[:3] and failed == local_n1[4]
+print("N-1 eight choose three", risk_gaps)
 print("eight choose three", gaps)

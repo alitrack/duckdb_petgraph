@@ -494,3 +494,38 @@ All runs served 64 units at cost 40,000 and accepted zero swaps. Additional
 passes can cost more on other inputs. The exact solver rejected the subset
 count in each size, so these timings support no speedup claim. The
 [raw samples](cap_local_samples.jsonl) record the extension SHA-256.
+
+## Local N-1 selection
+
+`check_assignment.py` independently scores greedy additions and single swaps
+with NetworkX, without early rejection. All 1,800 small cases matched, including
+three with accepted swaps. For 300 further eight-candidate, three-addition
+instances, 297 matched the SQL exhaustive objective. Two had lower guaranteed
+service and one had lower normal service at equal guaranteed service. NetworkX
+checked the local solution and all single replacements on each instance.
+`check_service.py` checks a separate million-edge ring on DuckDB 1.5.6 and
+2.0.1. Both solvers served 15 normally and 11 in the worst outage, with 21 unmet.
+
+For timings, run `taskset -c 6 python benchmarks/cap_local.py "$EXT" 256 n1`
+with 32, 64, 128 and 256, in order, for five rounds in separate processes.
+The 10,000-node undirected unit ring has 32 evenly spaced demands of two units.
+Choose four sites. Every fourth candidate starting at index zero has capacity
+16 and the rest have capacity 8. All four chosen sites have capacity 16.
+Normal service is 64 units, worst service is 48. All samples had zero swaps.
+
+DuckDB 2.0.1, CPU 6, one thread. Each process builds the graph, checks the
+exact combination limit, warms up once and times a second SQL call through
+fetchall, including shortest paths and assignment. Values are medians of five
+processes. Peak RSS includes Python, DuckDB, construction and warmup. Full
+outages count the failures implied by the same proposals without pruning.
+
+| Candidates | Proposals | Pruned | Actual outages | Full outages | ms | Peak RSS MiB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 234 | 159 | 340 | 748 | 7.01 | 79.15 |
+| 64 | 490 | 327 | 746 | 1,580 | 14.16 | 79.29 |
+| 128 | 1,002 | 663 | 1,555 | 3,244 | 28.06 | 79.42 |
+| 256 | 2,026 | 1,335 | 3,176 | 6,572 | 56.17 | 79.78 |
+
+[Raw samples](n1_local_samples.jsonl) include the extension SHA-256. The
+unpruned count gives a work comparison only. A separate unpruned executable
+was not timed. Capacities differ from the ordinary local benchmark.

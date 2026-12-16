@@ -753,6 +753,44 @@ capacity sites and D positive demands, the limits are `S*D <= 1,000,000` and
 `S*S*D <= 10,000,000`, checked before shortest-path searches. See the
 [outage checks](benchmarks/README.md#capacity-constrained-outages).
 
+### N-1 robust placement by local search
+
+Use `petgraph_robust_p_median` with the same arguments as the exact N-1
+model below. `petgraph_robust_p_median_within` adds a final inclusive radius
+for both normal and outage service. Append `_bigint` or `_varchar` to either
+name for typed named graphs and expand the list with `unnest`.
+
+```sql
+SELECT DISTINCT site, worst_site, worst_served, worst_unmet,
+       plans_evaluated, swaps, plans_pruned, outages_evaluated
+FROM petgraph_robust_p_median(
+  '[(1,10,1),(2,10,2),(3,10,0)]',
+  [1], [4], [3,2], [1,3], 1, [10], [4]
+) WHERE is_new = 1;
+```
+
+Site 2 opens as an idle reserve. If site 1 closes, site 2 can serve three
+units out of four. Site 3 could serve only one. This query tests two proposals,
+prunes one and solves three outage flows.
+
+Greedy additions and best improving single replacements rank proposals by
+worst-case service, normal service and then lower normal cost. Existing sites
+stay fixed. Equal improvements favor the smallest sorted tuple of new IDs.
+One failure below the best guaranteed service in the round rules out a
+proposal. Ties still require full evaluation. This preserves the unpruned
+local search result. Only the exact variant guarantees global optimality.
+
+The first nine columns match local capacitated placement. `plans_evaluated`
+counts proposals, including partial, repeated and pruned ones. `worst_site`,
+`worst_served` and `worst_unmet` refer to the winning plan. `plans_pruned`
+counts proposals rejected before normal allocation. `outages_evaluated`
+counts individual maximum-flow solves. Read plan statistics once per result.
+
+Total demand must fit BIGINT. The input cap is 1,000,000 site-demand pairs.
+For K active sites in a proposal and D positive demands, each proposal reserves
+`K*K*D` pair evaluations even if pruned. Exceeding the cumulative 10,000,000
+budget raises an error. See [tests and timings](benchmarks/README.md#local-n-1-selection).
+
 ### N-1 robust capacitated facility selection
 
 `petgraph_robust_p_median_exact` takes the same arguments as the exact

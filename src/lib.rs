@@ -1110,6 +1110,7 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
         routes::assignment::Mode::Select,
         routes::assignment::Mode::Local,
         routes::assignment::Mode::Robust,
+        routes::assignment::Mode::RobustLocal,
     ] {
         reg!(routes::assignment::table(false, mode));
         reg!(routes::assignment::table(true, mode));
