@@ -93,39 +93,81 @@ SELECT * FROM petgraph_connected_components('[]')
 ----
 
 # --------- PageRank ---------
+# 3-cycle: symmetric, all scores equal 1/3 (old dense impl also passed this by luck)
 query IF
-SELECT * FROM petgraph_pagerank('[(0,1,1),(1,2,1),(2,0,1)]', 0.85, 20)
+SELECT node, round(score,6) FROM petgraph_pagerank('[(0,1,1),(1,2,1),(2,0,1)]', 0.85, 20) ORDER BY 1
 ----
+0	0.333333
+1	0.333333
+2	0.333333
+
+# chain with dangling node 2: sparse impl with dangling redistribution
+# networkx: {0: 0.184417, 1: 0.341171, 2: 0.474412}
+query IF
+SELECT node, round(score, 6) FROM petgraph_pagerank('[(0,1,1.0),(1,2,1.0)]', 0.85, 50) ORDER BY node
+----
+0	0.184417
+1	0.341171
+2	0.474412
+
+# cycle + chord (0->2 extra edge), from upstream issue #960 family: sum must be 1
+query IF
+SELECT node, round(score, 6) FROM petgraph_pagerank('[(0,1,1.0),(1,2,1.0),(2,0,1.0),(0,2,1.0)]', 0.85, 50) ORDER BY node
+----
+0	0.387790
+1	0.214811
+2	0.397400
 
 # --------- Betweenness Centrality (undirected) ---------
 query IF
-SELECT * FROM petgraph_betweenness_centrality('[(0,1,1),(1,2,1),(0,2,1)]')
+SELECT * FROM petgraph_betweenness_centrality('[(0,1,1),(1,2,1),(0,2,1)]') ORDER BY 1
 ----
+0	0
+1	0
+2	0
 
 # --------- SCC ---------
 query II
-SELECT * FROM petgraph_scc('[(0,1,1),(1,2,1),(2,0,1),(3,0,1)]')
+SELECT * FROM petgraph_scc('[(0,1,1),(1,2,1),(2,0,1),(3,0,1)]') ORDER BY 1
 ----
+0	0
+1	0
+2	0
+3	1
 
 # --------- MST ---------
 query IIF
-SELECT * FROM petgraph_mst('[(0,1,5),(0,2,3),(1,2,1)]')
+SELECT * FROM petgraph_mst('[(0,1,5),(0,2,3),(1,2,1)]') ORDER BY 1
 ----
+0	2	3
+1	2	1
 
 # --------- Closeness Centrality ---------
 query IF
-SELECT * FROM petgraph_closeness_centrality('[(0,1,1),(1,2,1),(0,2,1)]')
+SELECT * FROM petgraph_closeness_centrality('[(0,1,1),(1,2,1),(0,2,1)]') ORDER BY 1
 ----
+0	0.5
+1	0.5
+2	0
 
 # --------- Eigenvector Centrality ---------
 query IF
-SELECT * FROM petgraph_eigenvector_centrality('[(0,1,1),(1,2,1),(2,0,1)]', 100, 1e-6)
+SELECT node, round(centrality,6) FROM petgraph_eigenvector_centrality('[(0,1,1),(1,2,1),(2,0,1)]', 100, 1e-6) ORDER BY 1
 ----
+0	0.57735
+1	0.57735
+2	0.57735
 
 # --------- Louvain ---------
 query II
-SELECT * FROM petgraph_louvain('[(0,1,1),(1,2,1),(3,4,1),(4,5,1)]')
+SELECT * FROM petgraph_louvain('[(0,1,1),(1,2,1),(3,4,1),(4,5,1)]') ORDER BY 1
 ----
+0	0
+1	0
+2	0
+3	1
+4	1
+5	1
 
 # --------- Topological Sort ---------
 query II
@@ -163,3 +205,67 @@ SELECT * FROM petgraph_connected_components('@ug')
 
 statement ok
 SELECT * FROM petgraph_drop_graph('ug')
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::INTEGER}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::DECIMAL(12,2)}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::FLOAT}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::DOUBLE}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query II
+SELECT count(*), round(sum(score))::INT FROM (SELECT unnest(petgraph_pagerank_list(list({src:i::INT,dst:(i+1)::INT,weight:1}),0.85,20),recursive:=true) FROM range(3000) t(i) GROUP BY i)
+----
+6000	3000
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_pagerank_list(list({src:i::INT,dst:i::INT,weight:1}),0.85,20)) FROM range(0) t(i))
+----
+0
+
+query IR
+SELECT node,round(score,6) FROM petgraph_pagerank('[(0,1,0),(1,2,0)]',0.85,20) ORDER BY node
+----
+0	0.333333
+1	0.333333
+2	0.333333
+
+statement error
+SELECT * FROM petgraph_build_graph_list('bad',1,[1,2],[2,3],[1,1],1)
+----
+list length mismatch
+
+statement error
+SELECT * FROM petgraph_build_graph_list('bad',1,[1],[2],[NULL],1)
+----
+NULL edge field
+
+statement error
+SELECT petgraph_pagerank_list([{src:1,dst:2,weight:NULL}],0.85,20)
+----
+NULL edge field
+
+statement error
+SELECT * FROM petgraph_pagerank('[(0,1,-1)]',0.85,20)
+----
+finite nonnegative

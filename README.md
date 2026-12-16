@@ -20,22 +20,42 @@ SELECT * FROM petgraph_pagerank('@my_graph', 0.85, 20);
 
 ### Feeding data from DuckDB tables
 
-**Method 1: LIST-typed (recommended — zero string serialization)**
+**One SQL statement for weighted PageRank**
+
+```sql
+SELECT unnest(petgraph_pagerank_list(
+    list({src: src, dst: dst, weight: w}), 0.85, 100
+), recursive := true)
+FROM (VALUES (10,20,2), (20,30,3), (10,30,10)) edges(src,dst,w);
+```
+
+The scalar function accepts a list of structs (`src INTEGER, dst INTEGER, weight DOUBLE`)
+and returns a list of structs (`node INTEGER, score DOUBLE`). For unweighted edges use
+`weight: 1`. Cast larger node types to INTEGER after checking their range. DuckDB
+converts numeric weights to DOUBLE. Each group materializes one directed graph in
+memory. Add `GROUP BY` to rank independent graphs. An empty or NULL list returns `[]`.
+
+Both PageRank interfaces use weighted outgoing probabilities. Parallel edges contribute
+individually. Nodes with zero outgoing weight redistribute their mass uniformly.
+Weights and outgoing sums must be finite and nonnegative. Use alpha in [0,1] and a
+positive iteration count. Earlier versions ignored edge weights in PageRank.
+
+**Reuse one graph for several algorithms**
 
 ```sql
 CREATE TABLE edges AS SELECT * FROM (VALUES (0,1,2.5), (1,2,1.0)) t(src, dst, weight);
-
-SET VARIABLE n  = (SELECT count(*) FROM edges);
-SET VARIABLE src = (SELECT list(src ORDER BY src) FROM edges);
-SET VARIABLE dst = (SELECT list(dst ORDER BY src) FROM edges);
-SET VARIABLE wgt = (SELECT list(weight ORDER BY src) FROM edges);
-
-SELECT * FROM petgraph_build_graph_list('g', getvariable('n')::INTEGER,
-    getvariable('src'), getvariable('dst'), getvariable('wgt'), 1);
+SET VARIABLE e = (SELECT {n: count(*)::INTEGER, src: list(src), dst: list(dst),
+                          w: list(weight::DOUBLE)} FROM edges);
+SELECT * FROM petgraph_build_graph_list('g', getvariable('e').n,
+    getvariable('e').src, getvariable('e').dst, getvariable('e').w, 1);
 SELECT * FROM petgraph_shortest_path('@g', 0, 2);
+SELECT * FROM petgraph_pagerank('@g', 0.85, 20);
 ```
 
-**Method 2: string_agg (for quick inline use)**
+Each lookup shares the stored graph and node maps. The registry is process-local.
+All three lists must have exactly the declared length, with no NULL elements.
+
+**string_agg (for quick inline use)**
 
 ```sql
 CREATE TABLE edges AS SELECT * FROM (VALUES (0,1,2.5), (1,2,1.0)) t(src, dst, weight);
@@ -71,7 +91,7 @@ SELECT * FROM petgraph_build_graph(
 | `petgraph_closeness_centrality(graph)` | graph | (node INT, centrality DOUBLE) |
 | `petgraph_eigenvector_centrality(graph, iterations, tolerance)` | graph, max_iter, tolerance | (node INT, centrality DOUBLE) |
 | `petgraph_scc(graph)` | graph (directed) | (node INT, scc_id INT) |
-| `petgraph_louvain(graph)` | graph | (node INT, community_id INT) |
+| `petgraph_louvain(graph)` | graph (directed) | (node INT, community_id INT) |
 | `petgraph_toposort(graph)` | graph (directed) | (order INT, node INT) |
 | `petgraph_is_cyclic(graph)` | graph (directed) | (is_cyclic INT) |
 | `petgraph_mst(graph)` | graph (undirected) | (src INT, dst INT, weight DOUBLE) |
