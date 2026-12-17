@@ -42,6 +42,7 @@ pub(super) fn table(
                     .cloned()
                     .ok_or_else(|| ExtensionError::new(format!("graph '@{key}' not found")))?;
                 match snapshot.integer()? {
+                    CachedGraph::Csr { .. } => Err(CSR_UNSUPPORTED),
                     CachedGraph::Directed {
                         graph, ni_to_id, ..
                     } => method.run(graph, ni_to_id),
@@ -148,10 +149,7 @@ fn projection<T: petgraph::EdgeType>(g: &petgraph::Graph<(), f64, T>) -> UnGraph
 
 // Orient by degree and index. Only the smallest two vertices of a triangle
 // have its highest vertex in both forward neighborhoods.
-pub(super) fn triangles(
-    g: &DiGraph<(), f64>,
-    rev: &Reverse,
-) -> Vec<(i32, u64, u64)> {
+pub(super) fn triangles(g: &DiGraph<(), f64>, rev: &Reverse) -> Vec<(i32, u64, u64)> {
     let simple = projection(g);
     let degree: Vec<_> = simple
         .node_indices()

@@ -49,6 +49,7 @@ impl Dictionary {
         .map_err(|_| "node not in graph".into())
     }
 }
+const POINT: u8 = 51;
 const MULTI: u8 = 8;
 const OD: u8 = 9;
 const MEDIAN: u8 = 17;
@@ -494,6 +495,13 @@ pub(super) fn register<const TEXT: bool>(
                 .function(read::<TEXT, RANK>),
         )?;
         reg.register_scalar(
+            builder("distance")
+                .param(id)
+                .param(id)
+                .returns(Double)
+                .function(read::<TEXT, POINT>),
+        )?;
+        reg.register_scalar(
             builder("dijkstra")
                 .param(id)
                 .returns_logical(output("distance", Double))
@@ -555,6 +563,19 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
         }
         graphs.push(snapshot::<TEXT>(args[0].read_str(row))?);
     }
+    if OP == POINT {
+        let dst = duckdb_vector_get_data(output).cast::<f64>();
+        for (row, item) in graphs.iter().enumerate() {
+            let dict = item.dictionary.as_deref().ok_or("missing dictionary")?;
+            let a = dict.lookup(Key::read::<TEXT>(&args[1], row))?;
+            let b = dict.lookup(Key::read::<TEXT>(&args[2], row))?;
+            *dst.add(row) = item
+                .graph
+                .distance_between(a, b)
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     if matches!(
         OP,
         MULTI
@@ -603,6 +624,25 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
         let node = |i| dict.key(i);
         let source_id = || dict.lookup(Key::read::<TEXT>(&args[1], row));
         match &item.graph {
+            CachedGraph::Csr {
+                graph,
+                id_to_ni,
+                ni_to_id,
+                ..
+            } => {
+                if OP != DIST {
+                    return Err(super::super::CSR_UNSUPPORTED.into());
+                }
+                scores.extend(
+                    super::super::distance::rows(
+                        graph.as_ref(),
+                        id_to_ni[&source_id()?],
+                        ni_to_id,
+                    )?
+                    .into_iter()
+                    .map(|(i, x)| (node(i), x)),
+                );
+            }
             CachedGraph::Directed {
                 graph: g,
                 id_to_ni: ids,

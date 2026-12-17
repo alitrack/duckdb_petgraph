@@ -75,7 +75,7 @@ fn entries() -> Vec<Row> {
     for (name,args,params,columns,description,grouped) in [
  ("pagerank",", alpha, iterations",", 0.85, 50","node, score","Directed weighted PageRank with uniform restarts.",true),
  ("personalized_pagerank",", seed, alpha, iterations",", 1, 0.85, 50","node, score","Directed weighted PageRank with restarts at one seed.",true),
- ("dijkstra",", source",", 1","node, distance","Directed distances from source. Requires finite nonnegative weights.",true),
+ ("dijkstra",", source",", 1","node, distance","Distances from source. Named graphs may be undirected. Requires finite nonnegative weights.",true),
  ("shortest_path",", source, target",", 1, 3","path, weight","Directed minimum-cost path. Use finite nonnegative weights. Unreachable returns [] and infinity.",true),
  ("scc","","","node, scc_id","Find strongly connected components of a directed graph.",true),
  ("louvain","","","node, community_id","Weighted Louvain on an undirected projection of directed input.",true),
@@ -108,6 +108,14 @@ fn entries() -> Vec<Row> {
         "Replace a process-local graph and return its edge count.",
         "SELECT petgraph_cache([{src:1,dst:2,weight:1}], 'demo', 1) AS edge_count;".into(),
     );
+    add(
+        "cache_csr",
+        "scalar",
+        "edges, name, directed",
+        "edge_count",
+        "Cache a packed graph for Dijkstra and distance only.",
+        "SELECT petgraph_cache_csr([{src:1,dst:2,weight:1}], 'csr_demo', 1) AS edge_count;".into(),
+    );
     for (suffix, a, b) in [
         (
             "bigint",
@@ -117,6 +125,17 @@ fn entries() -> Vec<Row> {
         ("varchar", "'001'::VARCHAR", "'杭州'::VARCHAR"),
     ] {
         let edges = format!("[{{src:{a},dst:{b},weight:2}}]");
+        add(
+            &format!("cache_csr_{suffix}"),
+            "scalar",
+            "edges, name, directed",
+            "edge_count",
+            "Cache a packed graph preserving original IDs for Dijkstra and distance.",
+            format!(
+                "SELECT petgraph_cache_csr_{suffix}({edges}, 'csr_{suffix}', 0) AS edge_count;"
+            ),
+        );
+        add(&format!("distance_{suffix}"),"scalar","graph, source, target","distance","Single distance on a typed named graph. Unreachable targets return infinity.",format!("SELECT petgraph_cache_csr_{suffix}({edges}, 'csr_{suffix}', 0); SELECT petgraph_distance_{suffix}('@csr_{suffix}',{b},{a}) AS distance;"));
         let cache = |directed| {
             format!("SELECT petgraph_cache_{suffix}({edges}, 'demo_{suffix}', {directed}) AS edge_count;")
         };

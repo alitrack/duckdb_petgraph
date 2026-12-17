@@ -24,6 +24,9 @@ use std::{
 
 #[path = "indexes.rs"]
 mod indexes;
+#[path = "packed.rs"]
+mod packed;
+const CSR_UNSUPPORTED: &str = "CSR supports only Dijkstra and distance queries; use petgraph_cache for other algorithms";
 #[path = "distance.rs"]
 mod distance;
 #[path = "routes.rs"]
@@ -32,6 +35,13 @@ use indexes::{Forward, Reverse};
 
 #[derive(Clone)]
 enum CachedGraph {
+    Csr {
+        graph: Arc<packed::Packed>,
+        id_to_ni: Arc<Forward>,
+        ni_to_id: Arc<Reverse>,
+        edge_count: usize,
+        directed: bool,
+    },
     Directed {
         valid_path_weights: bool,
         graph: Arc<DiGraph<(), f64>>,
@@ -157,6 +167,7 @@ fn resolve_directed(param: &str, for_path: bool) -> std::result::Result<Snapshot
             Some(CachedGraph::Directed { graph, id_to_ni, ni_to_id, .. }) => Ok((
                 Arc::clone(graph), Arc::clone(id_to_ni), Arc::clone(ni_to_id),
             )),
+            Some(CachedGraph::Csr { .. }) => Err(CSR_UNSUPPORTED.into()),
             Some(_) => Err(format!("graph '@{name}' is not a directed graph").into()),
             None => Err(format!("graph '@{name}' not found").into()),
         }
@@ -175,6 +186,7 @@ fn resolve_undigraph(param: &str) -> std::result::Result<Snapshot<UnGraph<(), f6
             Some(CachedGraph::Undirected { graph, id_to_ni, ni_to_id, .. }) => Ok((
                 Arc::clone(graph), Arc::clone(id_to_ni), Arc::clone(ni_to_id),
             )),
+            Some(CachedGraph::Csr { .. }) => Err(CSR_UNSUPPORTED.into()),
             Some(_) => Err(format!("graph '@{name}' is not an undirected graph").into()),
             None => Err(format!("graph '@{name}' not found").into()),
         }
@@ -284,6 +296,11 @@ fn publish_graph(name: &str, (g, id_to_ni, ni_to_id): DiGraphParts, directed: bo
             },
         )
     };
+    publish_snapshot(name, cached, dictionary, nc, ec)
+}
+
+fn publish_snapshot(name: &str, cached: CachedGraph, dictionary: Option<Arc<typed_ids::Dictionary>>,
+                    nc: usize, ec: usize) -> Result<(usize,usize), ExtensionError> {
     let mut item = StoredGraph { graph: cached, dictionary, bytes: 0 };
     item.bytes = item.estimate(name)?;
     let mut reg = GRAPH_REGISTRY
@@ -341,6 +358,7 @@ fn build_petgraph_list_graphs() -> Result<TableFunctionBuilder, ExtensionError> 
             let mut entries = Vec::new();
             for (name, g) in reg.iter() {
                 match &g.graph {
+                    CachedGraph::Csr { ni_to_id, edge_count, directed, .. } => entries.push((name.clone(), ni_to_id.0.len(), *edge_count, *directed)),
                     CachedGraph::Directed { node_count, edge_count, .. } => entries.push((name.clone(), *node_count, *edge_count, true)),
                     CachedGraph::Undirected { node_count, edge_count, .. } => entries.push((name.clone(), *node_count, *edge_count, false)),
                 }

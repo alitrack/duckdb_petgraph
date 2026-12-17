@@ -4,6 +4,48 @@ use libduckdb_sys::*;
 use std::mem::size_of;
 use typed_ids::Dictionary;
 
+fn graph_bytes(capacity: (usize, usize)) -> usize {
+    size_of::<DiGraph<(), f64>>()
+        + capacity.0 * size_of::<petgraph::graph::Node<()>>()
+        + capacity.1 * size_of::<petgraph::graph::Edge<f64>>()
+}
+
+pub(super) fn publish_csr(
+    name: &str,
+    edges: impl Iterator<Item = Result<(i32, i32, f64), String>>,
+    directed: bool,
+    dictionary: Option<Arc<Dictionary>>,
+) -> Result<(), String> {
+    let mut ids = Forward::default();
+    let mut rev = Reverse::default();
+    let mut indexed = Vec::with_capacity(edges.size_hint().0);
+    for edge in edges {
+        let (a, b, w) = edge?;
+        if !w.is_finite() || w < 0. {
+            return Err(PATH_WEIGHT_ERROR.into());
+        }
+        let u = ids.intern_with(a, &mut rev, NodeIndex::new);
+        let v = ids.intern_with(b, &mut rev, NodeIndex::new);
+        indexed.push((u.index() as u32, v.index() as u32, w));
+    }
+    let nc = rev.0.len();
+    let ec = indexed.len();
+    let g = packed::Packed::build(
+        u32::try_from(nc).map_err(|_| "too many nodes")?,
+        &indexed,
+        !directed,
+    )?;
+    drop(indexed);
+    let snapshot = CachedGraph::Csr {
+        graph: Arc::new(g),
+        id_to_ni: Arc::new(ids),
+        ni_to_id: Arc::new(rev),
+        edge_count: ec,
+        directed,
+    };
+    publish_snapshot(name, snapshot, dictionary, nc, ec).map_err(|e| e.to_string())?;
+    Ok(())
+}
 impl StoredGraph {
     fn metadata(&self) -> (usize, usize, bool, &'static str) {
         let kind = match self.dictionary.as_deref() {
@@ -12,6 +54,12 @@ impl StoredGraph {
             Some(Dictionary::Strings(_)) => "VARCHAR",
         };
         match self.graph {
+            CachedGraph::Csr {
+                ref ni_to_id,
+                edge_count,
+                directed,
+                ..
+            } => (ni_to_id.0.len(), edge_count, directed, kind),
             CachedGraph::Directed {
                 node_count,
                 edge_count,
@@ -25,14 +73,23 @@ impl StoredGraph {
         }
     }
     pub(super) fn estimate(&self, name: &str) -> Result<i64, ExtensionError> {
-        let (capacity, maps) = match &self.graph {
+        let (layout, maps) = match &self.graph {
+            CachedGraph::Csr {
+                graph,
+                id_to_ni,
+                ni_to_id,
+                ..
+            } => (
+                graph.storage(),
+                id_to_ni.storage() + ni_to_id.0.capacity() * size_of::<i32>(),
+            ),
             CachedGraph::Directed {
                 graph,
                 id_to_ni,
                 ni_to_id,
                 ..
             } => (
-                graph.capacity(),
+                graph_bytes(graph.capacity()),
                 id_to_ni.storage() + ni_to_id.0.capacity() * size_of::<i32>(),
             ),
             CachedGraph::Undirected {
@@ -41,7 +98,7 @@ impl StoredGraph {
                 ni_to_id,
                 ..
             } => (
-                graph.capacity(),
+                graph_bytes(graph.capacity()),
                 id_to_ni.storage() + ni_to_id.0.capacity() * size_of::<i32>(),
             ),
         };
@@ -54,11 +111,9 @@ impl StoredGraph {
         };
         let bytes = size_of::<(String, StoredGraph)>()
             + name.len()
-            + size_of::<DiGraph<(), f64>>()
+            + layout
             + size_of::<Forward>()
             + size_of::<Reverse>()
-            + capacity.0 * size_of::<petgraph::graph::Node<()>>()
-            + capacity.1 * size_of::<petgraph::graph::Edge<f64>>()
             + maps
             + dictionary;
         i64::try_from(bytes).map_err(|_| ExtensionError::new("cache size overflow"))

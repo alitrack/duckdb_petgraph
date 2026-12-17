@@ -174,6 +174,7 @@ impl CachedGraph {
             return dispatch!(self, coverage, starts, radius);
         }
         let rev = match self {
+            Self::Csr { .. } => return Err(ExtensionError::new(CSR_UNSUPPORTED)),
             Self::Directed { ni_to_id, .. } | Self::Undirected { ni_to_id, .. } => ni_to_id,
         };
         let mut out: BTreeMap<_, _> = starts.iter().map(|s| (rev[s], Impact::default())).collect();

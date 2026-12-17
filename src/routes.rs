@@ -8,7 +8,7 @@ use quack_rs::table::BindInfo;
 use rustworkx_core::distancemap::DistanceMap;
 use std::{cmp::Reverse as Min, collections::BinaryHeap};
 
-fn input(bind: &BindInfo) -> Result<CachedGraph, ExtensionError> {
+pub(super) fn input(bind: &BindInfo) -> Result<CachedGraph, ExtensionError> {
     let arg = distance::arg(bind, 0)?;
     let text = arg.as_str_or("");
     if let Some(name) = text.strip_prefix('@') {
@@ -45,6 +45,7 @@ impl CachedGraph {
                 id_to_ni,
                 ..
             } => Ok(id_to_ni),
+            Self::Csr { .. } => Err(ExtensionError::new(CSR_UNSUPPORTED)),
             _ => Err(ExtensionError::new(PATH_WEIGHT_ERROR)),
         }
     }
@@ -53,6 +54,7 @@ impl CachedGraph {
 macro_rules! dispatch {
     ($g:expr, $kernel:ident, $($arg:expr),+) => {
         match $g {
+            CachedGraph::Csr{..}=>Err(ExtensionError::new(CSR_UNSUPPORTED)),
             CachedGraph::Directed { graph, ni_to_id, .. } => $kernel(graph, ni_to_id.clone(), $($arg),+),
             CachedGraph::Undirected { graph, ni_to_id, .. } => $kernel(graph, ni_to_id.clone(), $($arg),+),
         }

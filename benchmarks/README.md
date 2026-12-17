@@ -611,7 +611,7 @@ against independent NetworkX enumeration.
 `examples/csr_probe.rs` compares an immutable outgoing adjacency index with
 petgraph 0.8.3 `Graph<(), f64>` in a standalone Linux process. Both use
 rustworkx-core 0.18.1 Dijkstra with the same dense f64 score representation,
-visit bitmap and adjacency order. The SQL extension still uses petgraph Graph.
+visit bitmap and adjacency order. The extension now shares the packed implementation as an opt-in backend. The measurements below predate SQL integration.
 
 ```sh
 cargo test --locked --release --example csr_probe --example layout_probe
@@ -676,3 +676,54 @@ input makes the baseline follow scattered edge links. CSR pays more during
 construction to group those links. The topology still has local neighbors even
 after shuffling. These results support a read-heavy opt-in trial, with separate
 testing on nonlocal topologies and staged construction before any default change.
+
+## Named CSR SQL benchmark
+
+Run with Linux DuckDB 2.0.1 and a release extension. Set `EXT` to its path.
+
+```sh
+python3 benchmarks/check_csr.py "$EXT"
+for rep in 1 2 3 4; do
+  modes='graph csr'
+  case "$rep" in 2|4) modes='csr graph' ;; esac
+  for n in 250000 2500000; do
+    for order in ordered shuffled; do
+      for mode in $modes; do
+        taskset -c 6 python3 benchmarks/csr_sql.py "$EXT" "$mode" "$order" "$n" "$rep" || exit 1
+      done
+    done
+  done
+done > runs.jsonl
+python3 benchmarks/csr_sql_summary.py runs.jsonl
+```
+
+The recorded `csr_sql_samples.jsonl` has 32 fresh processes, alternating layout
+order across four rounds, one DuckDB thread, CPU 6 on shared WSL2. The input
+is a materialized INTEGER edge table with four directed records per node as
+in the standalone test. Shuffling uses `ORDER BY hash(i),i` before timing.
+Build includes list aggregation, ID interning and publication. First and repeat
+measure two complete source-zero Dijkstra queries including SQL aggregation,
+checking every distance and fetching the aggregate. A separate identity check
+verifies distinct IDs and bounds. Point then queries the last node. No Python
+transfer of all result rows is timed. Source table creation, connection startup
+and extension loading are excluded. Total is the median of per-run build plus
+first. Cache is logical storage. Peak is process VmHWM through the first query,
+including input preparation. All times are milliseconds and memory is MiB.
+
+| Edges | Order | Backend | Build | First | Total | Repeat | Point | Cache | Peak |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1000000 | ordered | graph | 29.14 | 7.69 | 36.65 | 7.53 | 5.27 | 27.26 | 158.69 |
+| 1000000 | ordered | csr | 29.75 | 6.58 | 36.4 | 6.12 | 3.99 | 14.77 | 159.02 |
+| 1000000 | shuffled | graph | 80.98 | 47.32 | 128.02 | 47.06 | 50.38 | 29.39 | 192.51 |
+| 1000000 | shuffled | csr | 59.08 | 20.9 | 80.77 | 22.08 | 15.07 | 16.9 | 191.9 |
+| 10000000 | ordered | graph | 279.59 | 67.62 | 347.22 | 69.35 | 45.88 | 287.88 | 873.53 |
+| 10000000 | ordered | csr | 301.97 | 59.52 | 361.49 | 58.95 | 35.21 | 150.98 | 882.83 |
+| 10000000 | shuffled | graph | 1973.02 | 730.03 | 2685.84 | 775.05 | 756.13 | 304.88 | 1165.09 |
+| 10000000 | shuffled | csr | 1777.11 | 453.61 | 2219.58 | 442.94 | 377.94 | 167.98 | 1160.7 |
+
+The 10M ordered input took longer to build and query once with CSR in every
+pair. Both shuffled sizes favored CSR on the combined measure. At 1M ordered
+the combined times overlapped. Cache estimates shrink substantially while
+peak process memory stays similar. First-seen ID encoding changes node locality
+for shuffled input and full queries emit sorted business IDs. The standalone
+pre-indexed measurements use a different shuffle and omit those costs.

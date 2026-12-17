@@ -152,6 +152,40 @@ Use matching typed readers. Integer-only readers cannot decode these names.
 SCC uses iterative Kosaraju traversal to support deep graphs. Component numbers
 can differ from earlier releases even for the same partition.
 
+### Opt-in packed CSR for distance queries
+
+Use `petgraph_cache_csr(edges, name, directed)` for INTEGER IDs, or append
+`_bigint` or `_varchar` to the builder and query names for typed IDs. Pass 1
+for directed or 0 for undirected edges. Parallel edges, loops and zero costs
+are preserved. The builder requires a nonempty list of finite nonnegative
+weights and returns the original edge count.
+
+```sql
+SELECT petgraph_cache_csr_varchar([
+  {src:'001',dst:'杭州',weight:9},
+  {src:'001',dst:'杭州',weight:0},
+  {src:'杭州',dst:'1',weight:3}
+], 'metro', 0);
+SELECT petgraph_distance_varchar('@metro','1','001') AS distance;
+SELECT unnest(petgraph_dijkstra_varchar('@metro','001'), recursive := true);
+```
+
+The reverse trip costs 3. Both storage layouts support `petgraph_dijkstra`
+and `petgraph_distance` on named graphs of either direction. For INTEGER IDs
+use `SELECT * FROM petgraph_distance('@roads',1,2)`. The typed target functions
+`petgraph_distance_bigint` and `petgraph_distance_varchar` return a scalar DOUBLE.
+Typed full-source queries return lists. Unknown nodes and wrong ID types fail.
+
+CSR is immutable. It shares the existing name registry, dictionaries, estimated
+cache limit and drop operations. Undirected non-loop edges use two traversal
+arcs. Budget accounting includes allocated offsets, targets and weights plus
+ID indexes and dictionary storage. Temporary arrays, pinned old snapshots and
+DuckDB buffers can make process memory substantially larger. A rejected
+replacement leaves the previous snapshot available. Using the same name with
+`petgraph_cache` switches back to the general layout. All other algorithms,
+including path reconstruction, OD and PageRank, require that general layout.
+CSR does not support staged append. See the [SQL comparison](benchmarks/README.md#named-csr-sql-benchmark).
+
 ### Node index storage
 
 Each graph assigns internal node indexes in first-seen order. A vector maps those
@@ -338,7 +372,7 @@ SELECT * FROM petgraph_distance('[(1,2,2),(2,3,3),(1,3,10)]', 1, 3);
 ```
 
 This returns `distance = 5`. Use `petgraph_distance(graph, source, target)` for
-one directed distance with INTEGER IDs, accepting inline edges or a named graph.
+one distance with INTEGER IDs, accepting directed inline edges or a named graph.
 It stops when the target is settled and allocates score pages on demand. Use
 `petgraph_shortest_path` for the path itself, or `petgraph_dijkstra` for all
 nodes. Filtering the output of `petgraph_dijkstra` still computes all distances.
@@ -1013,7 +1047,7 @@ all vertices, including zeros. The clustering coefficient is returned as DOUBLE
 | `petgraph_edges(graph)` | graph (inline or @name) | (src, dst, weight) |
 | `petgraph_neighbors(graph, node)` | graph, node (directed only) | (neighbor, weight) |
 
-### Algorithms (all accept inline edges or `@name` for cached graphs)
+### Algorithms (inline edges or `@name` for general cached graphs)
 
 | Function | Parameters | Returns |
 |---|---|---|

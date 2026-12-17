@@ -18,8 +18,12 @@ impl DistanceMap<NodeIndex, f64> for Costs {
         self.0[i.index()] = d;
     }
 }
-fn all<T: petgraph::EdgeType>(
-    g: &petgraph::Graph<(), f64, T>,
+fn all<
+    G: petgraph::visit::IntoEdges<NodeId = NodeIndex, EdgeWeight = f64>
+        + petgraph::visit::Visitable
+        + petgraph::visit::NodeIndexable,
+>(
+    g: G,
     start: NodeIndex,
 ) -> Result<Vec<f64>, String> {
     let Costs(mut costs) = dijkstra(g, start, None, |e| Ok::<_, String>(*e.weight()), None)?;
@@ -32,8 +36,12 @@ fn all<T: petgraph::EdgeType>(
     }
     Ok(costs)
 }
-pub(super) fn rows<T: petgraph::EdgeType>(
-    g: &petgraph::Graph<(), f64, T>,
+pub(super) fn rows<
+    G: petgraph::visit::IntoEdges<NodeId = NodeIndex, EdgeWeight = f64>
+        + petgraph::visit::Visitable
+        + petgraph::visit::NodeIndexable,
+>(
+    g: G,
     start: NodeIndex,
     rev: &Reverse,
 ) -> Result<Vec<(i32, f64)>, String> {
@@ -61,7 +69,15 @@ impl DistanceMap<NodeIndex, f64> for Pages {
         self.0[k / PAGE].get_or_insert_with(|| Box::new([f64::NAN; PAGE]))[k % PAGE] = d;
     }
 }
-fn target(g: &DiGraph<(), f64>, start: NodeIndex, goal: NodeIndex) -> Result<f64, String> {
+fn target<
+    G: petgraph::visit::IntoEdges<NodeId = NodeIndex, EdgeWeight = f64>
+        + petgraph::visit::Visitable
+        + petgraph::visit::NodeIndexable,
+>(
+    g: G,
+    start: NodeIndex,
+    goal: NodeIndex,
+) -> Result<f64, String> {
     if start == goal {
         return Ok(0.);
     }
@@ -91,16 +107,48 @@ fn node(ids: &Forward, id: i32) -> Result<NodeIndex, ExtensionError> {
         .copied()
         .ok_or_else(|| ExtensionError::new(format!("node '{id}' not in graph")))
 }
+impl CachedGraph {
+    fn path_maps(&self) -> Result<(&Forward, &Arc<Reverse>), ExtensionError> {
+        match self {
+            Self::Directed {
+                valid_path_weights: false,
+                ..
+            }
+            | Self::Undirected {
+                valid_path_weights: false,
+                ..
+            } => Err(ExtensionError::new(PATH_WEIGHT_ERROR)),
+            Self::Directed {
+                id_to_ni, ni_to_id, ..
+            }
+            | Self::Undirected {
+                id_to_ni, ni_to_id, ..
+            }
+            | Self::Csr {
+                id_to_ni, ni_to_id, ..
+            } => Ok((id_to_ni, ni_to_id)),
+        }
+    }
+    pub(super) fn distance_between(&self, a: i32, b: i32) -> Result<f64, ExtensionError> {
+        let (ids, _) = self.path_maps()?;
+        let start = node(ids, a)?;
+        let end = node(ids, b)?;
+        match self {
+            Self::Directed { graph, .. } => target(graph.as_ref(), start, end),
+            Self::Undirected { graph, .. } => target(graph.as_ref(), start, end),
+            Self::Csr { graph, .. } => target(graph.as_ref(), start, end),
+        }
+        .map_err(ExtensionError::new)
+    }
+}
 pub(super) fn single() -> Result<TableFunctionBuilder, ExtensionError> {
     TableFunctionBuilder::new("petgraph_distance")
         .param(TypeId::Varchar)
         .param(TypeId::Integer)
         .param(TypeId::Integer)
         .with_state::<Option<f64>, _>(|bind| {
-            let (name, a, b) = pair(bind)?;
-            let (g, ids, _) =
-                resolve_directed(&name, true).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let d = target(&g, node(&ids, a)?, node(&ids, b)?).map_err(ExtensionError::new)?;
+            let graph = routes::input(bind)?;
+            let d = graph.distance_between(arg(bind, 1)?.as_i32(), arg(bind, 2)?.as_i32())?;
             bind.add_result_column("distance", TypeId::Double);
             Ok(Some(d))
         })
@@ -171,23 +219,54 @@ impl Scan {
         Some(i)
     }
 }
+fn scan_parts<
+    G: petgraph::visit::IntoEdges<NodeId = NodeIndex, EdgeWeight = f64>
+        + petgraph::visit::Visitable
+        + petgraph::visit::NodeIndexable,
+>(
+    g: G,
+    ids: Arc<Forward>,
+    rev: Arc<Reverse>,
+    source: i32,
+) -> Result<Scan, ExtensionError> {
+    let costs = if rev.0.is_empty() {
+        vec![]
+    } else {
+        all(g, node(&ids, source)?).map_err(ExtensionError::new)?
+    };
+    Ok(Scan::new(ids, rev, costs))
+}
 pub(super) fn table() -> Result<TableFunctionBuilder, ExtensionError> {
     TableFunctionBuilder::new("petgraph_dijkstra")
         .param(TypeId::Varchar)
         .param(TypeId::Integer)
         .with_state::<Scan, _>(|bind| {
-            let name = arg(bind, 0)?.as_str_or("").to_string();
+            let graph = routes::input(bind)?;
             let source = arg(bind, 1)?.as_i32();
-            let (g, ids, rev) =
-                resolve_directed(&name, true).map_err(|e| ExtensionError::new(e.to_string()))?;
-            let costs = if g.node_count() == 0 {
-                vec![]
-            } else {
-                all(&g, node(&ids, source)?).map_err(ExtensionError::new)?
+            graph.path_maps()?;
+            let scan = match graph {
+                CachedGraph::Directed {
+                    graph,
+                    id_to_ni,
+                    ni_to_id,
+                    ..
+                } => scan_parts(graph.as_ref(), id_to_ni, ni_to_id, source)?,
+                CachedGraph::Undirected {
+                    graph,
+                    id_to_ni,
+                    ni_to_id,
+                    ..
+                } => scan_parts(graph.as_ref(), id_to_ni, ni_to_id, source)?,
+                CachedGraph::Csr {
+                    graph,
+                    id_to_ni,
+                    ni_to_id,
+                    ..
+                } => scan_parts(graph.as_ref(), id_to_ni, ni_to_id, source)?,
             };
             bind.add_result_column("node", TypeId::Integer);
             bind.add_result_column("distance", TypeId::Double);
-            Ok(Scan::new(ids, rev, costs))
+            Ok(scan)
         })
         .scan(|state, chunk| {
             let raw = chunk.as_raw();

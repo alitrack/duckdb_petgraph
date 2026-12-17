@@ -54,6 +54,14 @@ impl Forward {
         rev: &mut Reverse,
         g: &mut DiGraph<(), f64>,
     ) -> NodeIndex {
+        self.intern_with(id, rev, |_| g.add_node(()))
+    }
+    pub(super) fn intern_with(
+        &mut self,
+        id: i32,
+        rev: &mut Reverse,
+        mut add: impl FnMut(usize) -> NodeIndex,
+    ) -> NodeIndex {
         if let Self::Dense { base, slots } = self {
             if slots.is_empty() {
                 *base = if (0..=16).contains(&id) { 0 } else { id };
@@ -66,7 +74,7 @@ impl Forward {
                     slots.resize(i + 1, NodeIndex::end());
                 }
                 if slots[i] == NodeIndex::end() {
-                    slots[i] = g.add_node(());
+                    slots[i] = add(rev.0.len());
                     rev.0.push(id);
                 }
                 return slots[i];
@@ -83,8 +91,9 @@ impl Forward {
             unreachable!()
         };
         *map.entry(id).or_insert_with(|| {
+            let ni = add(rev.0.len());
             rev.0.push(id);
-            g.add_node(())
+            ni
         })
     }
 }

@@ -7,6 +7,7 @@ const ENCODE: u8 = 0;
 const RANK: u8 = 1;
 const DIST: u8 = 2;
 const CACHE: u8 = 3;
+const CSR: u8 = 4;
 #[path = "named_ids.rs"]
 mod named;
 pub(super) use named::Dictionary;
@@ -61,6 +62,14 @@ fn register_type<const TEXT: bool>(
         )?;
     }
     unsafe {
+        reg.register_scalar(
+            builder(format!("petgraph_cache_csr_{suffix}"))
+                .param(Varchar)
+                .param(Integer)
+                .returns(Integer)
+                .volatile()
+                .function(callback::<TEXT, CSR>),
+        )?;
         reg.register_scalar(
             builder(format!("petgraph_cache_{suffix}"))
                 .param(Varchar)
@@ -184,7 +193,7 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
                 w.read_f64(i),
             ));
         }
-        if OP == CACHE {
+        if matches!(OP, CACHE | CSR) {
             let name = args[0].read_str(row);
             let directed = args[1].read_i32(row);
             if name.trim().is_empty() || name.contains('\0') || !matches!(directed, 0 | 1) {
@@ -195,13 +204,22 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
             }
             let count = i32::try_from(edges.len()).map_err(|_| "too many edges")?;
             let dictionary = Dictionary::owned::<TEXT>(&keys)?;
-            super::cache_with_ids(
-                name,
-                &edges,
-                directed == 1,
-                Some(std::sync::Arc::new(dictionary)),
-            )
-            .map_err(|e| e.to_string())?;
+            if OP == CSR {
+                super::cache::publish_csr(
+                    name,
+                    edges.into_iter().map(Ok),
+                    directed == 1,
+                    Some(std::sync::Arc::new(dictionary)),
+                )?;
+            } else {
+                super::cache_with_ids(
+                    name,
+                    &edges,
+                    directed == 1,
+                    Some(std::sync::Arc::new(dictionary)),
+                )
+                .map_err(|e| e.to_string())?;
+            }
             *duckdb_vector_get_data(output).cast::<i32>().add(row) = count;
         } else if OP == ENCODE {
             let (a, b) = (nodes.len(), encoded.len());
@@ -242,7 +260,7 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
             entry(output, row, start, results.len());
         }
     }
-    if OP == CACHE {
+    if matches!(OP, CACHE | CSR) {
         return Ok(());
     }
     if OP == ENCODE {
