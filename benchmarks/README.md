@@ -605,3 +605,74 @@ The second duplicates the three complementary sites. Both methods always serve
 labelings, including reversed input order. These are two underlying networks.
 `check_assignment.py` also checks 300 eight-choose-three cases per objective
 against independent NetworkX enumeration.
+
+## Packed multigraph CSR experiment
+
+`examples/csr_probe.rs` compares an immutable outgoing adjacency index with
+petgraph 0.8.3 `Graph<(), f64>` in a standalone Linux process. Both use
+rustworkx-core 0.18.1 Dijkstra with the same dense f64 score representation,
+visit bitmap and adjacency order. The SQL extension still uses petgraph Graph.
+
+```sh
+cargo test --locked --release --example csr_probe --example layout_probe
+cargo build --locked --release --example csr_probe
+taskset -c 6 python3 benchmarks/csr_runs.py run target/release/examples/csr_probe > runs.jsonl
+python3 benchmarks/csr_runs.py summary runs.jsonl
+python3 benchmarks/csr_runs.py summary benchmarks/csr_samples.jsonl
+```
+
+Use a free logical CPU and adjust the binary path for a custom CARGO_TARGET_DIR.
+The recorded run used WSL2, i5-14600K, CPU 6, rustc 1.100.1, release LTO.
+The shared host had other workloads. Each of four rounds rotates case order
+and alternates backend order. Each of 64 child processes builds once and
+computes all distances from node zero twice. Each row records the binary hash.
+
+Inputs are pre-indexed rings with four records per node, including two parallel
+unit steps of costs 2 and 5, a jump of ten costing 3 and one zero-weight loop.
+Ordered input groups rows by source. Shuffled input uses a fixed permutation
+of exactly the same edge records. Both paths validate the input inside build
+time. Input generation, shuffling, ID encoding, SQL and output conversion are
+excluded. The check after each query covers every distance. For directed graphs
+the expected cost at x is `3*(x/10) + 2*(x%10)` with integer division. For
+undirected graphs fold x to `min(x,n-x)` and use the cheaper of walking the
+remainder and taking one extra jump then walking back. All sizes divide by ten.
+
+Packed rows use u32 offsets, u32 destinations and separate f64 weights.
+Prefix sums are checked. Filling backwards preserves reverse insertion order.
+Undirected edges expand to two traversal arcs except for self-loops. In this
+fixture one quarter of input edges are loops, so the undirected memory savings
+may shrink on loop-free graphs. Traversal arc IDs are local offsets. There is
+no incoming index for directed graphs or shared edge identity across an
+undirected pair. The external dictionary round-trip is a standalone test.
+
+Medians below use milliseconds and MiB. Total is the median of each run's
+build plus first query. RSS is sampled after releasing the input. Peak is the
+cumulative process high-water mark through construction including the input.
+First-query peaks matched build peaks here. Raw samples include input and both
+query peaks. The repeated query follows full validation of the first answer.
+
+| Nodes | Direction | Input | Backend | Build | First | Total | Repeat | RSS | Peak |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|
+| 250000 | directed | ordered | graph | 8.95 | 4.5 | 13.48 | 4.06 | 26.79 | 41.96 |
+| 250000 | directed | ordered | csr | 7.36 | 3.62 | 10.96 | 3.28 | 14.44 | 29.58 |
+| 250000 | directed | shuffled | graph | 9.6 | 28.09 | 37.69 | 25.76 | 26.78 | 41.98 |
+| 250000 | directed | shuffled | csr | 11.13 | 5.6 | 16.77 | 5.2 | 14.38 | 29.59 |
+| 250000 | undirected | ordered | graph | 8.58 | 5.65 | 14.23 | 5.32 | 26.78 | 41.99 |
+| 250000 | undirected | ordered | csr | 10.79 | 4.59 | 15.38 | 4.22 | 22.97 | 38.07 |
+| 250000 | undirected | shuffled | graph | 9.58 | 38.15 | 47.75 | 35.37 | 26.79 | 42.0 |
+| 250000 | undirected | shuffled | csr | 22.77 | 9.49 | 32.26 | 9.14 | 22.97 | 38.1 |
+| 2500000 | directed | ordered | graph | 90.53 | 44.24 | 134.77 | 43.86 | 249.94 | 402.47 |
+| 2500000 | directed | ordered | csr | 79.41 | 37.3 | 116.81 | 37.16 | 126.01 | 278.46 |
+| 2500000 | directed | shuffled | graph | 182.12 | 474.06 | 656.18 | 468.21 | 249.98 | 402.45 |
+| 2500000 | directed | shuffled | csr | 358.4 | 59.81 | 419.08 | 59.23 | 126.0 | 278.45 |
+| 2500000 | undirected | ordered | graph | 90.9 | 58.11 | 148.93 | 57.7 | 249.97 | 402.46 |
+| 2500000 | undirected | ordered | csr | 121.86 | 47.18 | 169.08 | 47.09 | 211.81 | 364.33 |
+| 2500000 | undirected | shuffled | graph | 185.92 | 602.03 | 785.89 | 600.82 | 249.95 | 402.47 |
+| 2500000 | undirected | shuffled | csr | 652.44 | 100.49 | 752.94 | 100.31 | 211.85 | 364.34 |
+
+All four runs at each size favored Graph for ordered undirected build plus first
+query. Packed CSR won that combined measure in the other six cases. Scattered
+input makes the baseline follow scattered edge links. CSR pays more during
+construction to group those links. The topology still has local neighbors even
+after shuffling. These results support a read-heavy opt-in trial, with separate
+testing on nonlocal topologies and staged construction before any default change.
