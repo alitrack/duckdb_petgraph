@@ -155,3 +155,31 @@ assert head + reader.fetchall() == [(i, float(i)) for i in range(10001)]
 reader.close()
 assert fetch("from petgraph_cache_usage()") == [(0, 0, 0)]
 print("typed budget, cross-layout replacement and 10001 row scan passed")
+# Non-contiguous SQL keys are never used as CSR array offsets.
+fetch("select petgraph_cache_csr([{src:0,dst:2,weight:7}],'gap',0)")
+assert fetch("from petgraph_dijkstra('@gap',2)") == [(0, 7.0), (2, 0.0)]
+fetch("from petgraph_drop_graph('gap')")
+for base in (-2147483648, -10, 2147483584):
+    fetch(
+        f"select petgraph_cache_csr(list(struct_pack(src:=({base}::bigint+i)::int,dst:=({base}::bigint+i-1)::int,weight:=1.) order by i desc),'dense',1) from range(1,64)t(i)"
+    )
+    assert fetch("from petgraph_dijkstra('@dense',?)", base + 63) == [
+        (base + i, float(63 - i)) for i in range(64)
+    ]
+fetch("from petgraph_drop_graph('dense')")
+print("sparse and compacted ID boundaries passed")
+# Exercise span probing, a sparse final dictionary and early probe exit.
+for low, high in [(-2000, -1001), (0, 1999), (-2147483648, 2147483647)]:
+    assert fetch(
+        f"""select petgraph_cache_csr(list(struct_pack(src:={high}::int,dst:=({low})::int,weight:=i::double)),'span',0) from range(5000)t(i)"""
+    ) == [(5000,)]
+    assert fetch("from petgraph_dijkstra('@span',?)", low) == [(low, 0.0), (high, 0.0)]
+    assert fetch("from petgraph_drop_graph('span')")
+fetch(
+    """select petgraph_cache_csr(list(struct_pack(src:=(i%1000)::int,dst:=((i+1)%1000)::int,weight:=1.) order by i desc),'span',1) from range(5000)t(i)"""
+)
+assert fetch("from petgraph_dijkstra('@span',0)") == [
+    (i, float(i)) for i in range(1000)
+]
+fetch("from petgraph_drop_graph('span')")
+print("bounded and sparse span replay passed")

@@ -727,3 +727,62 @@ the combined times overlapped. Cache estimates shrink substantially while
 peak process memory stays similar. First-seen ID encoding changes node locality
 for shuffled input and full queries emit sorted business IDs. The standalone
 pre-indexed measurements use a different shuffle and omit those costs.
+
+
+## CSR build memory
+
+The paired test compares the CSR builder in `6f831ff` with the replay builder.
+Both use `csr_sql.py`, DuckDB 2.0.1, release builds with Rust 1.100.1 on shared
+WSL2 (i5-14600K), CPU 6 and one thread. Each process constructs a fresh
+10M-edge directed INTEGER graph on 2.5M nodes. Input materialization is outside
+build time and inside the memory high-water mark. The source table stays live.
+Round zero warms up each configuration. Four measured rounds alternate AB/BA.
+The SQL checks every distance, then independently checks node coverage.
+
+Set OLD and NEW to the corresponding extension paths. To reproduce the run:
+
+```sh
+for rep in 0 1 2 3 4; do
+  for order in ordered shuffled; do
+    set -- "$OLD" "$NEW"
+    case "$rep" in 2|4) set -- "$NEW" "$OLD" ;; esac
+    for ext in "$@"; do
+      taskset -c 6 python3 benchmarks/csr_sql.py "$ext" csr "$order" 2500000 "$rep" || exit 1
+    done
+  done
+done > paired.jsonl
+sha256sum "$OLD" "$NEW"
+# Supply the two hashes in the same order for a fresh run.
+python3 benchmarks/csr_replay_summary.py paired.jsonl "$OLD_SHA" "$NEW_SHA"
+```
+
+Recompute the archived medians with these commands:
+
+```sh
+python3 benchmarks/csr_replay_summary.py benchmarks/csr_replay_initial.jsonl 9d4903af979d7388c6b565d1f686c30de76a2bf36cf237840ed2225b0f577967 3d67185385d35071d2e0063fbb78871787a549be532b4ae70726b76baccac54d
+python3 benchmarks/csr_replay_summary.py benchmarks/csr_replay_samples.jsonl 9d4903af979d7388c6b565d1f686c30de76a2bf36cf237840ed2225b0f577967 d852de71a8b1a92270f668d026064410dedb3577c7e83f445542d0bdda6bc778
+```
+
+The preliminary `csr_replay_initial.jsonl` used degree counting and index
+compaction without the span probe. Its shuffled median build time rose from
+1906.60 to 2674.12 ms, while build peak fell from 1153.64 to 996.85 MiB.
+The final run below has its own interleaved baseline. It measures all changes
+together. The batches cannot isolate the effect of the probe.
+
+Times in ms, memory in MiB. RSS is sampled after publication. Peaks are cumulative
+process VmHWM through build or first query. Cache is estimated graph storage.
+
+| Order | CSR | Build | First | Total | Repeat | Point | Cache | Build RSS | Build peak | First peak |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ordered | old | 296.37 | 60.22 | 356.58 | 60.05 | 36.29 | 150.98 | 730.20 | 882.67 | 882.67 |
+| ordered | new | 294.70 | 59.29 | 353.99 | 59.19 | 38.50 | 150.98 | 730.12 | 739.46 | 749.70 |
+| shuffled | old | 1674.56 | 452.76 | 2118.21 | 433.30 | 367.55 | 167.98 | 1008.01 | 1160.50 | 1160.50 |
+| shuffled | new | 2401.77 | 399.36 | 2802.83 | 392.37 | 394.23 | 149.51 | 995.11 | 995.11 | 1014.50 |
+
+Build peak fell in all eight measured pairs. Ordered build times overlapped.
+On shuffled input, replay reduced the median build peak by 14.3% but increased
+build time by 43.4% and build plus first query by 32.3%. Repeated full-source
+queries took 9.4% less time. The point query took 7.3% longer. Ordered point
+queries also had a higher median, with overlapping ranges. For frequent rebuilds,
+benchmark the actual input order before switching layouts. These results cover
+one synthetic graph family and do not establish typed ID or undirected timings.

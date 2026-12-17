@@ -179,6 +179,10 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
         }
         keys.sort_unstable();
         keys.dedup();
+        if OP == CSR {
+            // Release duplicate key slots before allocating encoded edges.
+            keys.shrink_to_fit();
+        }
         i32::try_from(keys.len()).map_err(|_| "too many distinct nodes")?;
         let index = |k| {
             keys.binary_search(&k)
@@ -207,7 +211,7 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
             if OP == CSR {
                 super::cache::publish_csr(
                     name,
-                    edges.into_iter().map(Ok),
+                    edges.iter().copied().map(Ok),
                     directed == 1,
                     Some(std::sync::Arc::new(dictionary)),
                 )?;

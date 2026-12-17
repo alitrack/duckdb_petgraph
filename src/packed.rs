@@ -17,17 +17,94 @@ pub(super) struct Packed {
     target: Vec<u32>,
     weight: Vec<f64>,
 }
-pub(super) fn validate(n: u32, edges: &[Edge]) -> Result<(), &'static str> {
-    if edges.len() >= u32::MAX as usize {
-        return Err("too many edges");
+// Count during ID assignment. Replay into separate outgoing and incoming
+// ranges, filling backwards to reproduce petgraph adjacency order.
+pub(super) struct Degrees {
+    out: Vec<u32>,
+    incoming: Option<Vec<u32>>,
+}
+impl Degrees {
+    pub(super) fn new(undirected: bool) -> Self {
+        Self {
+            out: vec![],
+            incoming: undirected.then(Vec::new),
+        }
     }
-    if edges
-        .iter()
-        .any(|&(u, v, w)| u >= n || v >= n || !w.is_finite() || w < 0.)
-    {
-        return Err("invalid edge");
+    pub(super) fn count(&mut self, u: u32, v: u32) -> Result<(), &'static str> {
+        fn inc(row: &mut Vec<u32>, i: usize) -> Result<(), &'static str> {
+            if i >= row.len() {
+                row.resize(i + 1, 0);
+            }
+            row[i] = row[i].checked_add(1).ok_or("degree overflow")?;
+            Ok(())
+        }
+        inc(&mut self.out, u as usize)?;
+        if let Some(ins) = &mut self.incoming {
+            if u != v {
+                inc(ins, v as usize)?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
+    pub(super) fn finish(
+        mut self,
+        n: usize,
+        edges: impl Iterator<Item = Result<Edge, String>>,
+    ) -> Result<Packed, String> {
+        if self.out.len() > n || self.incoming.as_ref().is_some_and(|v| v.len() > n) {
+            return Err("invalid node count".into());
+        }
+        let mut offset = Vec::with_capacity(n.checked_add(1).ok_or("too many nodes")?);
+        let mut split = self.incoming.as_ref().map(|_| Vec::with_capacity(n));
+        self.out.resize(n, 0);
+        if let Some(ins) = &mut self.incoming {
+            ins.resize(n, 0);
+        }
+        let mut arcs = 0u32;
+        for (i, end) in self.out.iter_mut().enumerate() {
+            offset.push(arcs);
+            arcs = arcs.checked_add(*end).ok_or("arc offset overflow")?;
+            *end = arcs;
+            if let (Some(ins), Some(mid)) = (&mut self.incoming, &mut split) {
+                mid.push(arcs);
+                arcs = arcs.checked_add(ins[i]).ok_or("arc offset overflow")?;
+                ins[i] = arcs;
+            }
+        }
+        offset.push(arcs);
+        let mut target = vec![0; arcs as usize];
+        let mut weight = vec![0.; arcs as usize];
+        let mut push = |end: &mut u32, start: u32, v: u32, w: f64| -> Result<(), String> {
+            if *end <= start {
+                return Err("CSR row overflow".into());
+            }
+            *end -= 1;
+            target[*end as usize] = v;
+            weight[*end as usize] = w;
+            Ok(())
+        };
+        for edge in edges {
+            let (u, v, w) = edge?;
+            let (a, b) = (u as usize, v as usize);
+            if a >= n || b >= n || !w.is_finite() || w < 0. {
+                return Err("invalid edge".into());
+            }
+            push(&mut self.out[a], offset[a], v, w)?;
+            if let (Some(ins), Some(mid)) = (&mut self.incoming, &split) {
+                if a != b {
+                    push(&mut ins[b], mid[b], u, w)?;
+                }
+            }
+        }
+        if self.out != offset[..n] || self.incoming != split {
+            return Err("CSR row underflow".into());
+        }
+        Ok(Packed {
+            offset,
+            target,
+            weight,
+        })
+    }
 }
 impl Packed {
     pub(super) fn storage(&self) -> usize {
@@ -37,46 +114,6 @@ impl Packed {
             + self.weight.capacity() * std::mem::size_of::<f64>()
     }
 
-    pub(super) fn build(n: u32, edges: &[Edge], undirected: bool) -> Result<Self, &'static str> {
-        validate(n, edges)?;
-        let mut offset = vec![0u32; n as usize + 1];
-        for &(u, v, _) in edges {
-            offset[u as usize] += 1;
-            if undirected && u != v {
-                offset[v as usize] += 1;
-            }
-        }
-        // Inclusive ends become starts as rows are filled backwards.
-        let mut arcs = 0u32;
-        for x in &mut offset {
-            arcs = arcs.checked_add(*x).ok_or("arc offset overflow")?;
-            *x = arcs;
-        }
-        let mut target = vec![0; arcs as usize];
-        let mut weight = vec![0.; arcs as usize];
-        let mut push = |u: u32, v, w| {
-            let end = &mut offset[u as usize];
-            *end -= 1;
-            target[*end as usize] = v;
-            weight[*end as usize] = w;
-        };
-        // Match petgraph adjacency order: outgoing before incoming, newest first.
-        if undirected {
-            for &(u, v, w) in edges {
-                if u != v {
-                    push(v, u, w);
-                }
-            }
-        }
-        for &(u, v, w) in edges {
-            push(u, v, w);
-        }
-        Ok(Self {
-            offset,
-            target,
-            weight,
-        })
-    }
     fn range(&self, u: NodeIndex) -> std::ops::Range<usize> {
         self.offset[u.index()] as usize..self.offset[u.index() + 1] as usize
     }
@@ -170,4 +207,25 @@ impl<'a> IntoEdgeReferences for &'a Packed {
     fn edge_references(self) -> Self::EdgeReferences {
         Box::new((0..self.node_bound()).flat_map(move |i| self.edges(NodeIndex::new(i))))
     }
+}
+#[test]
+fn replay_preserves_rows_and_rejects_changed_counts() {
+    let degrees = || {
+        let mut d = Degrees::new(true);
+        for (u, v) in [(1, 0), (0, 1), (0, 0), (0, 1)] {
+            d.count(u, v).unwrap();
+        }
+        d
+    };
+    let edges = [(1, 0, 1.), (0, 1, 2.), (0, 0, 3.), (0, 1, 4.)];
+    let g = degrees().finish(3, edges.into_iter().map(Ok)).unwrap();
+    assert_eq!(g.offset, [0, 4, 7, 7]);
+    assert_eq!(g.target, [1, 0, 1, 1, 0, 0, 0]);
+    assert_eq!(g.weight, [4., 3., 2., 1., 1., 4., 2.]);
+    assert!(degrees()
+        .finish(3, edges.into_iter().take(3).map(Ok))
+        .is_err());
+    assert!(degrees()
+        .finish(3, [(0, 0, 1.); 4].into_iter().map(Ok))
+        .is_err());
 }

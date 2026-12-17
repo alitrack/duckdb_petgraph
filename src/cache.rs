@@ -12,30 +12,54 @@ fn graph_bytes(capacity: (usize, usize)) -> usize {
 
 pub(super) fn publish_csr(
     name: &str,
-    edges: impl Iterator<Item = Result<(i32, i32, f64), String>>,
+    edges: impl ExactSizeIterator<Item = Result<(i32, i32, f64), String>> + Clone,
     directed: bool,
     dictionary: Option<Arc<Dictionary>>,
 ) -> Result<(), String> {
     let mut ids = Forward::default();
     let mut rev = Reverse::default();
-    let mut indexed = Vec::with_capacity(edges.size_hint().0);
-    for edge in edges {
+    let ec = edges.len();
+    // A large first source outside the usual zero-based prefix often
+    // triggers an immediate sparse fallback. Probe the span before hashing.
+    if ec >= 4096 && matches!(edges.clone().next(),Some(Ok((a,_,_))) if !(0..=16).contains(&a)) {
+        let (mut low, mut high) = (i32::MAX, i32::MIN);
+        for edge in edges.clone() {
+            let (a, b, w) = edge?;
+            if !w.is_finite() || w < 0. {
+                return Err(PATH_WEIGHT_ERROR.into());
+            }
+            low = low.min(a).min(b);
+            high = high.max(a).max(b);
+            if i64::from(high) - i64::from(low) + 1 > (ec / 2) as i64 {
+                break;
+            }
+        }
+        ids = Forward::bounded(low, high, ec).unwrap_or_default();
+    }
+    let mut degrees = packed::Degrees::new(!directed);
+    for edge in edges.clone() {
         let (a, b, w) = edge?;
         if !w.is_finite() || w < 0. {
             return Err(PATH_WEIGHT_ERROR.into());
         }
         let u = ids.intern_with(a, &mut rev, NodeIndex::new);
         let v = ids.intern_with(b, &mut rev, NodeIndex::new);
-        indexed.push((u.index() as u32, v.index() as u32, w));
+        degrees.count(u.index() as u32, v.index() as u32)?;
     }
     let nc = rev.0.len();
-    let ec = indexed.len();
-    let g = packed::Packed::build(
-        u32::try_from(nc).map_err(|_| "too many nodes")?,
-        &indexed,
-        !directed,
+    ids.compact(&rev);
+    let lookup = |key| {
+        ids.get(&key)
+            .map(|n| n.index() as u32)
+            .ok_or("unknown CSR node")
+    };
+    let g = degrees.finish(
+        nc,
+        edges.map(|edge| {
+            let (a, b, w) = edge?;
+            Ok((lookup(a)?, lookup(b)?, w))
+        }),
     )?;
-    drop(indexed);
     let snapshot = CachedGraph::Csr {
         graph: Arc::new(g),
         id_to_ni: Arc::new(ids),

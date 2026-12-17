@@ -1,7 +1,7 @@
 //! Linux experiment using the extension's shared adjacency layout.
 #[path = "../src/packed.rs"]
 mod packed;
-use packed::{node, validate, Edge, Packed};
+use packed::{node, Edge, Packed};
 #[cfg(test)]
 use petgraph::visit::IntoEdgeReferences;
 use petgraph::{
@@ -11,6 +11,28 @@ use petgraph::{
 };
 use rustworkx_core::{distancemap::DistanceMap, shortest_path::dijkstra};
 use std::time::Instant;
+fn validate(n: u32, edges: &[Edge]) -> Result<(), &'static str> {
+    if edges.len() >= u32::MAX as usize {
+        return Err("too many edges");
+    }
+    if edges
+        .iter()
+        .any(|&(u, v, w)| u >= n || v >= n || !w.is_finite() || w < 0.)
+    {
+        return Err("invalid edge");
+    }
+    Ok(())
+}
+impl Packed {
+    fn build(n: u32, edges: &[Edge], undirected: bool) -> Result<Self, String> {
+        validate(n, edges)?;
+        let mut degrees = packed::Degrees::new(undirected);
+        for &(u, v, _) in edges {
+            degrees.count(u, v)?;
+        }
+        degrees.finish(n as usize, edges.iter().copied().map(Ok))
+    }
+}
 struct Costs(Vec<f64>);
 impl DistanceMap<NodeIndex, f64> for Costs {
     fn build(n: usize) -> Self {

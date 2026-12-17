@@ -29,6 +29,47 @@ impl Default for Forward {
     }
 }
 impl Forward {
+    // Cap speculative storage at two bytes per input edge.
+    pub(super) fn bounded(base: i32, high: i32, edges: usize) -> Option<Self> {
+        let width = usize::try_from(i64::from(high) - i64::from(base) + 1).ok()?;
+        (width <= edges / 2).then(|| Self::Dense {
+            base,
+            slots: vec![NodeIndex::end(); width],
+        })
+    }
+
+    // Once the dictionary is complete, a bad first-seen order need not force
+    // hash lookups during replay. Only convert a gapless, cheaper domain.
+    pub(super) fn compact(&mut self, rev: &Reverse) {
+        if let Self::Dense { slots, .. } = self {
+            if slots.len() > 16 + 2 * rev.0.len() {
+                *self = Self::Sparse(
+                    rev.0
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &k)| (k, NodeIndex::new(i)))
+                        .collect(),
+                );
+            }
+            return;
+        }
+        if rev.0.is_empty() {
+            return;
+        }
+        let (base, high) = rev
+            .0
+            .iter()
+            .fold((i32::MAX, i32::MIN), |(a, b), &k| (a.min(k), b.max(k)));
+        if i64::from(high) - i64::from(base) + 1 != rev.0.len() as i64 {
+            return;
+        }
+        let mut slots = vec![NodeIndex::end(); rev.0.len()];
+        for (i, &k) in rev.0.iter().enumerate() {
+            slots[(i64::from(k) - i64::from(base)) as usize] = NodeIndex::new(i);
+        }
+        *self = Self::Dense { base, slots };
+    }
+
     #[cfg(test)]
     pub(super) fn is_dense(&self) -> bool {
         matches!(self, Self::Dense { .. })
@@ -68,7 +109,7 @@ impl Forward {
             }
             let offset = i64::from(id) - i64::from(*base);
             // Allow small out-of-order gaps but never size a vector from an arbitrary ID.
-            if (0..(16 + 2 * rev.0.len() as i64)).contains(&offset) {
+            if (0..(16 + 2 * rev.0.len() as i64).max(slots.len() as i64)).contains(&offset) {
                 let i = offset as usize;
                 if i >= slots.len() {
                     slots.resize(i + 1, NodeIndex::end());
@@ -141,4 +182,35 @@ mod tests {
             }
         }
     }
+}
+#[test]
+fn compact_shuffled_ids_without_renumbering() {
+    for base in [i32::MIN, -10, i32::MAX - 63] {
+        let mut ids = Forward::default();
+        let mut rev = Reverse::default();
+        for i in (0..64).rev() {
+            ids.intern_with(base + i, &mut rev, NodeIndex::new);
+        }
+        assert!(!ids.is_dense());
+        ids.compact(&rev);
+        assert!(ids.is_dense());
+        for (i, key) in rev.0.iter().enumerate() {
+            assert_eq!(ids.get(key), Some(&NodeIndex::new(i)));
+        }
+    }
+}
+#[test]
+fn bounded_slots_handle_gaps_and_extremes() {
+    assert!(Forward::bounded(i32::MIN, i32::MAX, 100).is_none());
+    let mut ids = Forward::bounded(-500, 499, 2000).unwrap();
+    let mut rev = Reverse::default();
+    for k in [499, -500, 499] {
+        ids.intern_with(k, &mut rev, NodeIndex::new);
+    }
+    assert!(ids.is_dense());
+    assert_eq!(ids.get(&0), None);
+    ids.compact(&rev);
+    assert!(!ids.is_dense());
+    assert_eq!(ids.get(&499), Some(&NodeIndex::new(0)));
+    assert_eq!(ids.get(&-500), Some(&NodeIndex::new(1)));
 }

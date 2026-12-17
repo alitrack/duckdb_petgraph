@@ -192,9 +192,18 @@ Each graph assigns internal node indexes in first-seen order. A vector maps thos
 indexes back to integer IDs. The forward index starts as an offset vector. Its
 base is the first ID, or zero for an initial ID in `0..=16`. An ID below the base
 or at an offset of at least `16 + 2 * current_node_count` switches that graph to
-a hash map for the rest of the build. The transition preserves node order and
+a hash map on the general build path. The transition preserves node order and
 leaves gaps absent. Input order can affect performance even for dense ID sets.
 BIGINT and VARCHAR graphs keep their original ID dictionaries.
+
+CSR counts degrees while assigning IDs and replays edges into final adjacency
+arrays. INTEGER uses the DuckDB list directly. BIGINT and VARCHAR reuse their
+encoded edge list. No second indexed edge list is allocated. The cursor arrays
+scale with node count. For at least 4,096 edges with first source outside
+`0..=16`, CSR first checks the ID span. It stops probing once the span exceeds
+half the edge count. A narrower or equal span allows preallocated slots.
+After counting, CSR discards excessively sparse slots and can convert a gapless
+hash index to slots without renumbering. See the [paired runs](benchmarks/README.md#csr-build-memory).
 
 See the [index and CSR experiments](benchmarks/README.md#node-index-and-csr-experiments)
 for measurements on one and ten million edges. The production graph retains
