@@ -287,7 +287,45 @@ callback!(personal, Algorithm::Source(Task::Personal));
 callback!(rank, Algorithm::Rank);
 callback!(path, Algorithm::Path);
 
-// DuckDB flattens scalar inputs. LIST offsets address the shared STRUCT child.
+type GetValidity = unsafe extern "C" fn(duckdb_vector) -> *mut u64;
+static GET_VALIDITY: std::sync::OnceLock<GetValidity> = std::sync::OnceLock::new();
+
+unsafe extern "C" {
+    fn petgraph_can_read_validity(get: GetValidity, vector: duckdb_vector) -> bool;
+}
+
+// Use the host function directly. The libduckdb-sys wrapper would put a Rust
+// frame between DuckDB's throw and the C++ handler.
+pub(super) unsafe fn init_validity(
+    info: duckdb_extension_info,
+    access: *const duckdb_extension_access,
+) -> Result<(), ExtensionError> {
+    let missing = || ExtensionError::new("missing duckdb_vector_get_validity");
+    let get_api = (*access).get_api.ok_or_else(missing)?;
+    let api = get_api(info, c"v1.2.0".as_ptr()).cast::<duckdb_ext_api_v1>();
+    if api.is_null() {
+        return Err(missing());
+    }
+    let get = (*api).duckdb_vector_get_validity.ok_or_else(missing)?;
+    GET_VALIDITY.get_or_init(|| get);
+    Ok(())
+}
+
+// DuckDB 1.2 flattens the LIST but can leave an untyped NULL child constant.
+// Its validity getter requires a flat vector and VectorReader calls it eagerly.
+// Skip empty children and report NULL only if a row actually uses the child.
+pub(super) unsafe fn edge_readers(lists: duckdb_vector, len: usize) -> Option<[VectorReader; 4]> {
+    if len == 0 {
+        return None;
+    }
+    let get = *GET_VALIDITY.get()?;
+    let reader = |v| petgraph_can_read_validity(get, v).then(|| VectorReader::from_vector(v, len));
+    let child = duckdb_list_vector_get_child(lists);
+    let field = |i| reader(duckdb_struct_vector_get_child(child, i));
+    Some([reader(child)?, field(0)?, field(1)?, field(2)?])
+}
+
+// LIST offsets address the shared STRUCT child.
 unsafe fn evaluate(
     kind: Algorithm,
     input: duckdb_data_chunk,
@@ -309,10 +347,7 @@ unsafe fn evaluate(
     };
     let args: Vec<_> = (1..=count).map(|i| VectorReader::new(input, i)).collect();
     let len = duckdb_list_vector_get_size(lists) as usize;
-    let child = duckdb_list_vector_get_child(lists);
-    let rows = VectorReader::from_vector(child, len);
-    let field = |i| VectorReader::from_vector(duckdb_struct_vector_get_child(child, i), len);
-    let (src, dst, weight) = (field(0), field(1), field(2));
+    let fields = edge_readers(lists, len);
     let mut labels = Vec::new();
     let mut ranks = Vec::new();
     let mut triples = Vec::new();
@@ -335,6 +370,7 @@ unsafe fn evaluate(
             0..0
         };
         let edge = |i| -> Result<(i32, i32, f64), String> {
+            let [rows, src, dst, weight] = fields.as_ref().ok_or("NULL edge field")?;
             if !rows.is_valid(i) || !src.is_valid(i) || !dst.is_valid(i) || !weight.is_valid(i) {
                 return Err("NULL edge field".into());
             }

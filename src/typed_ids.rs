@@ -142,10 +142,7 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
     let lists = duckdb_data_chunk_get_vector(input, 0);
     let valid = VectorReader::new(input, 0);
     let len = duckdb_list_vector_get_size(lists) as usize;
-    let child = duckdb_list_vector_get_child(lists);
-    let rows = VectorReader::from_vector(child, len);
-    let field = |i| VectorReader::from_vector(duckdb_struct_vector_get_child(child, i), len);
-    let (src, dst, w) = (field(0), field(1), field(2));
+    let fields = super::edge_lists::edge_readers(lists, len);
     let args: Vec<_> = (1..duckdb_data_chunk_get_column_count(input))
         .map(|i| VectorReader::new(input, i as usize))
         .collect();
@@ -171,11 +168,12 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
         };
         let mut keys = Vec::new();
         for i in range.clone() {
+            let [rows, src, dst, w] = fields.as_ref().ok_or("NULL edge field")?;
             if !rows.is_valid(i) || !src.is_valid(i) || !dst.is_valid(i) || !w.is_valid(i) {
                 return Err("NULL edge field".into());
             }
-            keys.push(Key::read::<TEXT>(&src, i));
-            keys.push(Key::read::<TEXT>(&dst, i));
+            keys.push(Key::read::<TEXT>(src, i));
+            keys.push(Key::read::<TEXT>(dst, i));
         }
         keys.sort_unstable();
         keys.dedup();
@@ -191,9 +189,10 @@ unsafe fn evaluate<const TEXT: bool, const OP: u8>(
         };
         let mut edges = Vec::with_capacity(range.len());
         for i in range {
+            let [_, src, dst, w] = fields.as_ref().ok_or("NULL edge field")?;
             edges.push((
-                index(Key::read::<TEXT>(&src, i))?,
-                index(Key::read::<TEXT>(&dst, i))?,
+                index(Key::read::<TEXT>(src, i))?,
+                index(Key::read::<TEXT>(dst, i))?,
                 w.read_f64(i),
             ));
         }

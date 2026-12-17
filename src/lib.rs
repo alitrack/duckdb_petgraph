@@ -1224,7 +1224,12 @@ pub unsafe extern "C" fn petgraph_ext_init_c_api(
     info: duckdb_extension_info,
     access: *const duckdb_extension_access,
 ) -> bool {
-    unsafe { init_extension_v2(info, access, quack_rs::DUCKDB_API_VERSION, register_all) }
+    unsafe {
+        init_extension_v2(info, access, quack_rs::DUCKDB_API_VERSION, |reg| {
+            edge_lists::init_validity(info, access)?;
+            register_all(reg)
+        })
+    }
 }
 
 // ═══════════════════════════════════════════════

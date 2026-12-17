@@ -168,6 +168,7 @@ name = "duckdb_petgraph"
 version = "0.5.0"
 dependencies = [
  "ac-library-rs",
+ "cc",
  "itertools",
  "libduckdb-sys",
  "petgraph",

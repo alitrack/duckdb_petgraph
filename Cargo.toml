@@ -2,6 +2,7 @@
 name = "duckdb_petgraph"
 version = "0.5.0"
 edition = "2021"
+build = "src/build.rs"
 description = "DuckDB extension for graph algorithms using petgraph"
 license = "MIT"
 repository = "https://github.com/alitrack/duckdb_petgraph"
@@ -26,3 +27,6 @@ petgraph = "0.8"
 rustworkx-core = "0.18.1"
 itertools = "0.14"
 ac-library-rs = "0.2.0"
+
+[build-dependencies]
+cc = "1"
