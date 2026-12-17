@@ -4,6 +4,7 @@
 # require petgraph_ext
 
 # --------- Data management ---------
+
 query IIII
 SELECT * FROM petgraph_build_graph('g', '[(0,1,2.5),(1,2,1.0)]', 1)
 ----
@@ -35,6 +36,7 @@ SELECT * FROM petgraph_edges('@g')
 1	2	1.0
 
 # drop and verify
+
 query II
 SELECT * FROM petgraph_drop_graph('g')
 ----
@@ -45,6 +47,7 @@ SELECT * FROM petgraph_list_graphs()
 ----
 
 # drop non-existent
+
 query II
 SELECT * FROM petgraph_drop_graph('nonexistent')
 ----
@@ -52,18 +55,21 @@ nonexistent	0
 
 # --------- Shortest path ---------
 # inline edges
+
 query IF
 SELECT * FROM petgraph_shortest_path('[(0,1,2.5),(1,2,1.0),(0,2,5.0)]', 0, 2)
 ----
 [0,1,2]	3.5
 
 # unreachable
+
 query IF
 SELECT * FROM petgraph_shortest_path('[(0,1,2.5),(2,3,1.0)]', 0, 3)
 ----
 []	Infinity
 
 # via cached graph
+
 query IIII
 SELECT * FROM petgraph_build_graph('sp', '[(0,1,2.5),(1,2,1.0),(0,2,5.0)]', 1)
 ----
@@ -78,6 +84,7 @@ statement ok
 SELECT * FROM petgraph_drop_graph('sp')
 
 # --------- Connected Components ---------
+
 query II
 SELECT * FROM petgraph_connected_components('[(0,1,1),(1,2,1),(3,4,1)]')
 ----
@@ -88,46 +95,99 @@ SELECT * FROM petgraph_connected_components('[(0,1,1),(1,2,1),(3,4,1)]')
 4	1
 
 # empty graph
+
 query II
 SELECT * FROM petgraph_connected_components('[]')
 ----
 
 # --------- PageRank ---------
+# 3-cycle: symmetric, all scores equal 1/3 (old dense impl also passed this by luck)
+
 query IF
-SELECT * FROM petgraph_pagerank('[(0,1,1),(1,2,1),(2,0,1)]', 0.85, 20)
+SELECT node, round(score,6) FROM petgraph_pagerank('[(0,1,1),(1,2,1),(2,0,1)]', 0.85, 20) ORDER BY 1
 ----
+0	0.333333
+1	0.333333
+2	0.333333
+
+# chain with dangling node 2: sparse impl with dangling redistribution
+# networkx: {0: 0.184417, 1: 0.341171, 2: 0.474412}
+
+query IF
+SELECT node, round(score, 6) FROM petgraph_pagerank('[(0,1,1.0),(1,2,1.0)]', 0.85, 50) ORDER BY node
+----
+0	0.184417
+1	0.341171
+2	0.474412
+
+# cycle + chord (0->2 extra edge), from upstream issue #960 family: sum must be 1
+
+query IF
+SELECT node, round(score, 6) FROM petgraph_pagerank('[(0,1,1.0),(1,2,1.0),(2,0,1.0),(0,2,1.0)]', 0.85, 50) ORDER BY node
+----
+0	0.387790
+1	0.214811
+2	0.397400
 
 # --------- Betweenness Centrality (undirected) ---------
+
 query IF
-SELECT * FROM petgraph_betweenness_centrality('[(0,1,1),(1,2,1),(0,2,1)]')
+SELECT * FROM petgraph_betweenness_centrality('[(0,1,1),(1,2,1),(0,2,1)]') ORDER BY 1
 ----
+0	0
+1	0
+2	0
 
 # --------- SCC ---------
+
 query II
-SELECT * FROM petgraph_scc('[(0,1,1),(1,2,1),(2,0,1),(3,0,1)]')
+SELECT * FROM petgraph_scc('[(0,1,1),(1,2,1),(2,0,1),(3,0,1)]') ORDER BY 1
 ----
+0	0
+1	0
+2	0
+3	1
 
 # --------- MST ---------
+
 query IIF
-SELECT * FROM petgraph_mst('[(0,1,5),(0,2,3),(1,2,1)]')
+SELECT * FROM petgraph_mst('[(0,1,5),(0,2,3),(1,2,1)]') ORDER BY 1
 ----
+0	2	3
+1	2	1
 
 # --------- Closeness Centrality ---------
+
 query IF
-SELECT * FROM petgraph_closeness_centrality('[(0,1,1),(1,2,1),(0,2,1)]')
+SELECT * FROM petgraph_closeness_centrality('[(0,1,1),(1,2,1),(0,2,1)]') ORDER BY 1
 ----
+0	0.5
+1	0.5
+2	0
 
 # --------- Eigenvector Centrality ---------
+
 query IF
-SELECT * FROM petgraph_eigenvector_centrality('[(0,1,1),(1,2,1),(2,0,1)]', 100, 1e-6)
+SELECT node, round(centrality,6) FROM petgraph_eigenvector_centrality('[(0,1,1),(1,2,1),(2,0,1)]', 100, 1e-6) ORDER BY 1
 ----
+0	0.57735
+1	0.57735
+2	0.57735
 
 # --------- Louvain ---------
+
 query II
-SELECT * FROM petgraph_louvain('[(0,1,1),(1,2,1),(3,4,1),(4,5,1)]')
+SELECT * FROM petgraph_louvain('[(0,1,1),(1,2,1),(3,4,1),(4,5,1)]') ORDER BY 1
 ----
+0	0
+1	0
+2	0
+3	1
+4	1
+5	1
 
 # --------- Topological Sort ---------
+
 query II
 SELECT * FROM petgraph_toposort('[(0,1,1),(1,2,1),(0,2,1)]')
 ----
@@ -136,6 +196,7 @@ SELECT * FROM petgraph_toposort('[(0,1,1),(1,2,1),(0,2,1)]')
 2	2
 
 # --------- Is Cyclic ---------
+
 query I
 SELECT * FROM petgraph_is_cyclic('[(0,1,1),(1,2,1),(2,0,1)]')
 ----
@@ -147,6 +208,7 @@ SELECT * FROM petgraph_is_cyclic('[(0,1,1),(1,2,1)]')
 0
 
 # --------- Undirected graph: multi-component algo ---------
+
 query IIII
 SELECT * FROM petgraph_build_graph('ug', '[(0,1,1),(1,2,1),(3,4,1)]', 0)
 ----
@@ -163,3 +225,1741 @@ SELECT * FROM petgraph_connected_components('@ug')
 
 statement ok
 SELECT * FROM petgraph_drop_graph('ug')
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::INTEGER}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::DECIMAL(12,2)}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::FLOAT}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query IR
+SELECT node, round(score, 6) FROM (SELECT unnest(petgraph_pagerank_list(list({src:a,dst:b,weight:w::DOUBLE}),0.85,100),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.207451
+20	0.236840
+30	0.555709
+
+query II
+SELECT count(*), round(sum(score))::INT FROM (SELECT unnest(petgraph_pagerank_list(list({src:i::INT,dst:(i+1)::INT,weight:1}),0.85,20),recursive:=true) FROM range(3000) t(i) GROUP BY i)
+----
+6000	3000
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_pagerank_list(list({src:i::INT,dst:i::INT,weight:1}),0.85,20)) FROM range(0) t(i))
+----
+0
+
+query IR
+SELECT node,round(score,6) FROM petgraph_pagerank('[(0,1,0),(1,2,0)]',0.85,20) ORDER BY node
+----
+0	0.333333
+1	0.333333
+2	0.333333
+
+statement error
+SELECT * FROM petgraph_build_graph_list('bad',1,[1,2],[2,3],[1,1],1)
+----
+list length mismatch
+
+statement error
+SELECT * FROM petgraph_build_graph_list('bad',1,[1],[2],[NULL],1)
+----
+NULL edge field
+
+statement error
+SELECT petgraph_pagerank_list([{src:1,dst:2,weight:NULL}],0.85,20)
+----
+NULL edge field
+
+statement error
+SELECT * FROM petgraph_pagerank('[(0,1,-1)]',0.85,20)
+----
+finite nonnegative
+
+query TR
+SELECT unnest(petgraph_shortest_path_list(list({src:a,dst:b,weight:w}),10,30),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) e(a,b,w)
+----
+[10,20,30]	5.0
+
+statement error
+SELECT * FROM petgraph_shortest_path('[(1,2,-1)]',1,2)
+----
+finite nonnegative
+
+query II
+SELECT node,scc_id FROM (SELECT unnest(petgraph_scc_list(list({src:a,dst:b,weight:1} ORDER BY i)),recursive:=true) FROM (VALUES (1,10,20),(2,20,10),(3,20,30)) e(i,a,b)) ORDER BY node
+----
+10	1
+20	1
+30	0
+
+query II
+SELECT node,community_id FROM (SELECT unnest(petgraph_louvain_list(list({src:a,dst:b,weight:10} ORDER BY a)),recursive:=true) FROM (VALUES (0,1),(1,2),(3,4),(4,5)) e(a,b)) ORDER BY node
+----
+0	0
+1	0
+2	0
+3	1
+4	1
+5	1
+
+query II
+SELECT * FROM petgraph_louvain('[(0,1,10),(1,2,10),(3,4,10),(4,5,10)]') ORDER BY node
+----
+0	0
+1	0
+2	0
+3	1
+4	1
+5	1
+
+query I
+SELECT count(DISTINCT community_id) FROM petgraph_louvain('[(1,2,1),(3,4,1e20)]')
+----
+2
+
+query II
+SELECT count(*),countif(path<>format('[{},{}]',i,i+1) OR weight<>i) FROM (SELECT i,unnest(petgraph_shortest_path_list(list({src:i,dst:i+1,weight:i}),i,i+1),recursive:=true) FROM (SELECT i::INTEGER i FROM range(4000) t(i)) GROUP BY i)
+----
+4000	0
+
+query III
+SELECT len(petgraph_shortest_path_list([],1,2)),len(petgraph_scc_list(NULL)),len(petgraph_louvain_list([]))
+----
+0	0	0
+
+query TR
+SELECT unnest(petgraph_shortest_path_list([{src:10,dst:20,weight:1}],20,10),recursive:=true)
+----
+[]	Infinity
+
+statement error
+SELECT petgraph_shortest_path_list([{src:10,dst:20,weight:1}],30,10)
+----
+node '30' not in graph
+
+statement error
+SELECT petgraph_louvain_list([{src:1,dst:2,weight:-1}])
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_scc_list([{src:1,dst:NULL,weight:1}])
+----
+NULL edge field
+
+statement ok
+SELECT * FROM petgraph_build_graph('bad_path','[(1,2,-1)]',1)
+
+statement error
+SELECT * FROM petgraph_shortest_path('@bad_path',1,2)
+----
+finite nonnegative
+
+statement ok
+SELECT * FROM petgraph_drop_graph('bad_path')
+
+query IR
+SELECT node,round(score,6) FROM petgraph_personalized_pagerank('[(10,20,1),(10,30,3)]',10,0.8,1) ORDER BY node
+----
+10	0.2
+20	0.2
+30	0.6
+
+query IR
+SELECT node,round(score,6) FROM (SELECT unnest(petgraph_personalized_pagerank_list([{src:1,dst:2,weight:1}],1,0.8,2),recursive:=true)) ORDER BY node
+----
+1	0.84
+2	0.16
+
+query IR
+SELECT * FROM petgraph_dijkstra('[(10,20,2),(20,30,3),(10,30,10),(40,30,1)]',10) ORDER BY node
+----
+10	0.0
+20	2.0
+30	5.0
+40	Infinity
+
+query IR
+SELECT * FROM (SELECT unnest(petgraph_dijkstra_list(list({src:a,dst:b,weight:w::DECIMAL(10,2)}),10),recursive:=true) FROM (VALUES (10,20,2),(20,30,3),(10,30,10)) t(a,b,w)) ORDER BY node
+----
+10	0.0
+20	2.0
+30	5.0
+
+query IR
+SELECT node,round(score,6) FROM petgraph_jaccard('[(1,2),(1,3),(2,4),(3,4),(4,5),(2,6),(1,1),(2,1)]',1) ORDER BY node
+----
+4	0.666667
+6	0.5
+
+query IR
+SELECT node,round(score,6) FROM petgraph_adamic_adar('[(1,2),(1,3),(2,4),(3,4),(4,5),(2,6),(1,1),(2,1)]',1) ORDER BY node
+----
+4	2.352934
+6	0.910239
+
+query IR
+SELECT node,round(score,6) FROM (SELECT unnest(petgraph_jaccard_list(list({src:a,dst:b,weight:1}),1),recursive:=true) FROM (VALUES (1,2),(1,3),(2,4),(3,4),(4,5),(2,6),(1,1),(2,1)) e(a,b)) ORDER BY node
+----
+4	0.666667
+6	0.5
+
+query IR
+SELECT node,round(score,6) FROM (SELECT unnest(petgraph_adamic_adar_list(list({src:a,dst:b,weight:1}),1),recursive:=true) FROM (VALUES (1,2),(1,3),(2,4),(3,4),(4,5),(2,6),(1,1),(2,1)) e(a,b)) ORDER BY node
+----
+4	2.352934
+6	0.910239
+
+statement ok
+SELECT * FROM petgraph_build_graph('source_d','[(1,2,2),(2,3,3),(1,3,10)]',1)
+
+query IR
+SELECT * FROM petgraph_dijkstra('@source_d',1) ORDER BY node
+----
+1	0
+2	2
+3	5
+
+query IR
+SELECT node,round(score,6) FROM petgraph_personalized_pagerank('@source_d',3,0.85,20) ORDER BY node
+----
+1	0
+2	0
+3	1
+
+statement ok
+SELECT * FROM petgraph_drop_graph('source_d')
+
+statement ok
+SELECT * FROM petgraph_build_graph('source_u','[(1,2),(3,2)]',0)
+
+query IR
+SELECT * FROM petgraph_jaccard('@source_u',1)
+----
+3	1
+
+query IR
+SELECT node,round(score,6) FROM petgraph_adamic_adar('@source_u',1)
+----
+3	1.442695
+
+statement ok
+SELECT * FROM petgraph_drop_graph('source_u')
+
+statement error
+SELECT * FROM petgraph_dijkstra('[(1,2,-1)]',1)
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_dijkstra_list([{src:1,dst:2,weight:-1}],1)
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_jaccard_list([{src:1,dst:2,weight:1}],3)
+----
+node '3' not in graph
+
+statement error
+SELECT * FROM petgraph_adamic_adar('[(1,2)]',NULL)
+----
+NULL graph parameter
+
+statement error
+SELECT petgraph_personalized_pagerank_list([{src:1,dst:2,weight:1}],1,NULL,10)
+----
+NULL graph parameter
+
+query IIII
+SELECT len(petgraph_dijkstra_list([],1)),len(petgraph_personalized_pagerank_list(NULL,1,0.85,20)),len(petgraph_adamic_adar_list([],1)),len(petgraph_jaccard_list([],1))
+----
+0	0	0	0
+
+query II
+SELECT count(*), countif(node<>i+2 OR score<>1) FROM (SELECT i, unnest(petgraph_jaccard_list([{src:i,dst:i+1,weight:1},{src:i+1,dst:i+2,weight:1}],i),recursive:=true) FROM (SELECT i::INT i FROM range(5000) t(i)))
+----
+5000	0
+
+query II
+SELECT * FROM petgraph_k_core('[(10,20),(20,30),(30,10),(30,40),(10,20),(20,10),(50,50)]') ORDER BY node
+----
+10	2
+20	2
+30	2
+40	1
+50	0
+
+query II
+SELECT * FROM (SELECT unnest(petgraph_k_core_list(list({src:a,dst:b,weight:1})),recursive:=true) FROM (VALUES (1,2),(2,3),(3,1),(3,4)) e(a,b)) ORDER BY node
+----
+1	2
+2	2
+3	2
+4	1
+
+query II
+SELECT * FROM petgraph_label_propagation('[(1,2),(2,3),(1,3),(3,4),(4,5),(5,6),(6,4),(9,9)]') ORDER BY node
+----
+1	1
+2	1
+3	1
+4	4
+5	4
+6	4
+9	9
+
+query II
+SELECT * FROM (SELECT unnest(petgraph_label_propagation_list(list({src:a,dst:b,weight:1})),recursive:=true) FROM (VALUES (5,4),(4,6),(6,5),(-1,2),(2,-1),(4,4)) e(a,b)) ORDER BY node
+----
+-1	-1
+2	-1
+4	4
+5	4
+6	4
+
+query II
+SELECT count(*),count(DISTINCT function_name) FROM petgraph_help()
+----
+212	212
+
+query I
+SELECT count(*) FROM duckdb_functions() f ANTI JOIN petgraph_help() h USING(function_name) WHERE starts_with(f.function_name,'petgraph_')
+----
+0
+
+query II
+SELECT * FROM petgraph_triangles('[(1,2),(2,3),(3,1),(1,2),(4,4)]') ORDER BY node
+----
+1	1
+2	1
+3	1
+4	0
+
+query IR
+SELECT * FROM petgraph_clustering('[(1,2),(2,3),(3,1),(1,2),(4,4)]') ORDER BY node
+----
+1	1
+2	1
+3	1
+4	0
+
+query I
+SELECT count(*) FROM petgraph_help() h LEFT JOIN duckdb_functions() f USING(function_name,function_type) WHERE f.function_name IS NULL OR h.description='' OR h.example_sql='' OR len(f.parameter_types)<>if(h.arguments='',0,len(string_split(h.arguments,',')))
+----
+0
+
+statement ok
+SELECT * FROM petgraph_build_graph('topology_u','[(1,2),(3,2),(3,1),(1,1)]',0)
+
+query II
+SELECT * FROM petgraph_k_core('@topology_u') ORDER BY node
+----
+1	2
+2	2
+3	2
+
+query II
+SELECT * FROM petgraph_label_propagation('@topology_u') ORDER BY node
+----
+1	1
+2	1
+3	1
+
+statement ok
+SELECT * FROM petgraph_drop_graph('topology_u')
+
+query II
+SELECT len(petgraph_k_core_list([])),len(petgraph_label_propagation_list(NULL))
+----
+0	0
+
+query II
+SELECT count(*), countif(node NOT IN (i,i+1) OR core_number<>1) FROM (SELECT i,unnest(petgraph_k_core_list([{src:i,dst:i+1,weight:1}]),recursive:=true) FROM (SELECT i::INT i FROM range(3000) t(i)))
+----
+6000	0
+
+query I
+WITH a AS (FROM petgraph_edges('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_edges_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_neighbors('[(1,2,1),(2,3,2),(1,3,4)]',1)), b AS (SELECT unnest(petgraph_neighbors_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}],1),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_connected_components('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_connected_components_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_mst('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_mst_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_betweenness_centrality('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_betweenness_centrality_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_closeness_centrality('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_closeness_centrality_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_eigenvector_centrality('[(1,2,1),(2,3,2),(1,3,4)]',100,1e-6)), b AS (SELECT unnest(petgraph_eigenvector_centrality_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}],100,1e-6),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_triangles('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_triangles_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_clustering('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_clustering_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_toposort('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_toposort_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query I
+WITH a AS (FROM petgraph_is_cyclic('[(1,2,1),(2,3,2),(1,3,4)]')), b AS (SELECT unnest(petgraph_is_cyclic_list([{src:1,dst:2,weight:1},{src:2,dst:3,weight:2},{src:1,dst:3,weight:4}]),recursive:=true)) SELECT count(*) FROM ((FROM a EXCEPT ALL FROM b) UNION ALL (FROM b EXCEPT ALL FROM a))
+----
+0
+
+query III
+SELECT len(petgraph_is_cyclic_list(NULL)),len(petgraph_is_cyclic_list([])),len(petgraph_neighbors_list([],1))
+----
+0	0	0
+
+statement error
+SELECT * FROM petgraph_eigenvector_centrality('[(1,2)]',0,0.1)
+----
+positive iterations
+
+statement error
+SELECT petgraph_eigenvector_centrality_list([{src:1,dst:2,weight:1}],-1,0.1)
+----
+positive iterations
+
+statement error
+SELECT petgraph_mst_list([{src:1,dst:2,weight:'NaN'::DOUBLE}])
+----
+finite weights
+
+statement error
+SELECT petgraph_toposort_list([{src:1,dst:1,weight:1}])
+----
+cycle
+
+query I
+SELECT petgraph_cache(list({src:a,dst:b,weight:w}), 'fast', 1) FROM (VALUES (1,2,3),(2,3,5),(1,3,10)) t(a,b,w)
+----
+3
+
+query II
+SELECT * FROM petgraph_dijkstra('@fast',1) ORDER BY node
+----
+1	0
+2	3
+3	8
+
+statement error
+SELECT petgraph_cache([{src:1,dst:2,weight:'NaN'::DOUBLE}], 'fast', 1)
+----
+finite
+
+query I
+SELECT count(*) FROM petgraph_edges('@fast')
+----
+3
+
+statement ok
+SELECT * FROM petgraph_drop_graph('fast')
+
+query IR
+SELECT node, round(centrality,6) FROM petgraph_eigenvector_centrality('[(0,1),(1,0),(0,2),(2,0)]',100,1e-9) ORDER BY node
+----
+0	1
+1	0
+2	0
+
+query I
+SELECT has_side_effects::INTEGER FROM duckdb_functions() WHERE function_name='petgraph_cache'
+----
+1
+
+query II
+SELECT g.nodes[g.edges[1].src]=9007199254740993::BIGINT,g.nodes[g.edges[1].dst]=9007199254740994::BIGINT FROM (SELECT petgraph_encode_bigint( [{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:2}]) g)
+----
+1	1
+
+query II
+SELECT r[2].node=9007199254740994::BIGINT,r[2].distance=2 FROM (SELECT petgraph_dijkstra_bigint_list( [{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:2}],9007199254740993::BIGINT) r)
+----
+1	1
+
+query II
+SELECT r[1].node=9007199254740994::BIGINT,r[1].score>0.5 FROM (SELECT petgraph_pagerank_bigint_list( [{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:2}],0.85,50) r)
+----
+1	1
+
+query II
+SELECT g.nodes[g.edges[1].src]='001'::VARCHAR,g.nodes[g.edges[1].dst]='客户杭州-长编号'::VARCHAR FROM (SELECT petgraph_encode_varchar( [{src:'001'::VARCHAR,dst:'客户杭州-长编号'::VARCHAR,weight:2}]) g)
+----
+1	1
+
+query II
+SELECT r[2].node='客户杭州-长编号'::VARCHAR,r[2].distance=2 FROM (SELECT petgraph_dijkstra_varchar_list( [{src:'001'::VARCHAR,dst:'客户杭州-长编号'::VARCHAR,weight:2}],'001'::VARCHAR) r)
+----
+1	1
+
+query II
+SELECT r[1].node='客户杭州-长编号'::VARCHAR,r[1].score>0.5 FROM (SELECT petgraph_pagerank_varchar_list( [{src:'001'::VARCHAR,dst:'客户杭州-长编号'::VARCHAR,weight:2}],0.85,50) r)
+----
+1	1
+
+statement error
+SELECT petgraph_dijkstra_varchar_list([{src:'a',dst:'b',weight:1}],'missing')
+----
+node not in graph
+
+statement error
+SELECT petgraph_encode_bigint([{src:1,dst:NULL,weight:2}])
+----
+NULL edge field
+
+statement error
+SELECT petgraph_pagerank_varchar_list([{src:'a',dst:'b',weight:-1}],0.85,20)
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_dijkstra_bigint_list([{src:1,dst:2,weight:-1}],1)
+----
+finite nonnegative
+
+statement error
+SELECT petgraph_dijkstra_varchar_list([{src:'a',dst:'b',weight:1}],NULL)
+----
+NULL graph parameter
+
+query II
+SELECT len(petgraph_encode_bigint(list({src:i,dst:i+1,weight:1})).nodes), len(petgraph_dijkstra_bigint_list(list({src:i,dst:i+1,weight:1}),0)) FROM range(100000) t(i)
+----
+100001	100001
+
+query I
+SELECT petgraph_cache_varchar([{src:'001',dst:'1',weight:2},{src:'1',dst:'杭州',weight:3}],'typed',1)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_dijkstra_varchar('@typed','001'),recursive:=true)) WHERE (node='001' AND distance=0) OR (node='1' AND distance=2) OR (node='杭州' AND distance=5)
+----
+3
+
+statement error
+SELECT * FROM petgraph_dijkstra('@typed',1)
+----
+typed
+
+statement error
+SELECT petgraph_dijkstra_bigint('@typed',1)
+----
+type mismatch
+
+statement error
+SELECT petgraph_cache_varchar([{src:'bad',dst:'x',weight:'NaN'::DOUBLE}],'typed',1)
+----
+finite
+
+query I
+SELECT petgraph_pagerank_varchar('@typed',0.85,100)[1].node='杭州'
+----
+1
+
+query I
+SELECT petgraph_cache_bigint([{src:9007199254740993::BIGINT,dst:9007199254740994::BIGINT,weight:3}],'typed',0)
+----
+1
+
+query II
+SELECT r[1].node=9007199254740993::BIGINT,r[1].distance=3 FROM (SELECT petgraph_dijkstra_bigint('@typed',9007199254740994) r)
+----
+1	1
+
+statement error
+SELECT petgraph_pagerank_varchar('@typed',0.85,100)
+----
+type mismatch
+
+statement ok
+SELECT * FROM petgraph_drop_graph('typed')
+
+statement error
+SELECT petgraph_edges_bigint('@typed')
+----
+not found
+
+query I
+SELECT petgraph_cache_bigint(list({src:i,dst:i+1,weight:1} ORDER BY i),'deep_scc',1) FROM range(100000) t(i)
+----
+100000
+
+query IIII
+SELECT count(*),count(DISTINCT scc_id),min(node),max(node) FROM (SELECT unnest(petgraph_scc_bigint('@deep_scc'),recursive:=true))
+----
+100001	100001	0	100000
+
+statement ok
+SELECT * FROM petgraph_drop_graph('deep_scc')
+
+query I
+SELECT petgraph_cache_bigint(list({src:i,dst:(i+1)%100000,weight:1} ORDER BY i),'cycle_scc',1) FROM range(100000) t(i)
+----
+100000
+
+query II
+SELECT count(*),count(DISTINCT scc_id) FROM (SELECT unnest(petgraph_scc_bigint('@cycle_scc'),recursive:=true))
+----
+100000	1
+
+query I
+SELECT petgraph_cache([{src:1,dst:2,weight:1}], 'cycle_scc', 1)
+----
+1
+
+statement error
+SELECT petgraph_edges_bigint('@cycle_scc')
+----
+type mismatch
+
+statement ok
+SELECT * FROM petgraph_drop_graph('cycle_scc')
+
+query I
+SELECT petgraph_cache([{src:1,dst:2,weight:3}], 'quota_i', 1)
+----
+1
+
+query I
+SELECT petgraph_cache_varchar([{src:'001',dst:'杭州',weight:3}], 'quota_v', 0)
+----
+1
+
+query I
+SELECT count(*) FROM petgraph_cache_stats() WHERE name LIKE 'quota_%' AND estimated_bytes>0 AND nodes=2 AND edges=1 AND ((id_type='VARCHAR' AND directed=0) OR (id_type='INTEGER' AND directed=1))
+----
+2
+
+statement error
+SELECT petgraph_set_cache_limit(1)
+----
+below current
+
+statement error
+SELECT petgraph_drop_prefix('')
+----
+nonempty
+
+query I
+SELECT petgraph_drop_prefix('quota_')
+----
+2
+
+query I
+SELECT petgraph_drop_prefix('quota_')
+----
+0
+
+statement ok
+SET VARIABLE build10 = (SELECT petgraph_begin_graph('staged',1,2))
+
+query I
+SELECT petgraph_append_edge(getvariable('build10'), 1, 2, 3)
+----
+1
+
+query I
+SELECT count(*) FROM petgraph_cache_stats() WHERE name='staged'
+----
+0
+
+query I
+SELECT petgraph_append_edge(getvariable('build10'), 2, 3, 4)
+----
+1
+
+query I
+SELECT petgraph_finish_graph(getvariable('build10'))
+----
+2
+
+query I
+SELECT distance FROM petgraph_dijkstra('@staged',1) WHERE node=3
+----
+7
+
+statement error
+SELECT petgraph_finish_graph(getvariable('build10'))
+----
+unknown build
+
+statement ok
+SET VARIABLE build10 = (SELECT petgraph_begin_graph('staged',1,2))
+
+statement error
+SELECT petgraph_finish_graph(getvariable('build10'))
+----
+edge count mismatch
+
+query I
+SELECT distance FROM petgraph_dijkstra('@staged',1) WHERE node=3
+----
+7
+
+statement ok
+SET VARIABLE build10 = (SELECT petgraph_begin_graph('staged',0,1))
+
+statement error
+SELECT petgraph_append_edge(getvariable('build10'), 3, 4, NULL)
+----
+NULL edge
+
+query III
+SELECT expected_edges,added_edges,failed FROM petgraph_pending_graphs() WHERE name='staged'
+----
+1	0	1
+
+query I
+SELECT petgraph_abort_graph(getvariable('build10'))
+----
+1
+
+query I
+SELECT petgraph_abort_graph(getvariable('build10'))
+----
+0
+
+statement ok
+SELECT * FROM petgraph_drop_graph('staged')
+
+query I
+SELECT petgraph_cache([{src:0,dst:10,weight:3},{src:10,dst:1,weight:2}], 'holes11',1)
+----
+2
+
+statement error
+SELECT * FROM petgraph_dijkstra('@holes11',2)
+----
+not in graph
+
+query I
+SELECT petgraph_cache([{src:0,dst:10,weight:3},{src:10,dst:1,weight:2},{src:1,dst:2147483647,weight:2},{src:2147483647,dst:(-2147483648)::INT,weight:4},{src:(-2147483648)::INT,dst:0,weight:1}],'holes11',1)
+----
+5
+
+query II
+SELECT node,distance FROM petgraph_dijkstra('@holes11',0) ORDER BY distance
+----
+0	0
+10	3
+1	5
+2147483647	7
+-2147483648	11
+
+statement ok
+SELECT * FROM petgraph_drop_graph('holes11')
+
+statement error
+SELECT * FROM petgraph_shortest_path('[(0,1,2)]',NULL,1)
+----
+NULL graph parameter
+
+statement error
+SELECT * FROM petgraph_shortest_path('[(0,1,2)]',0,NULL)
+----
+NULL graph parameter
+
+statement error
+SELECT * FROM petgraph_shortest_path(NULL,0,1)
+----
+NULL graph parameter
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,10),(0,2,0),(2,1,2),(0,1,7)]',0,1)
+----
+2
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,2)]',1,0)
+----
+inf
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,2)]',0,0)
+----
+0
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,-1)]',0,1)
+----
+nonnegative
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,1)]',0,2)
+----
+not in graph
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,1)]',0,NULL)
+----
+NULL graph parameter
+
+statement error
+SELECT * FROM petgraph_distance('[(0,1,1e308),(1,2,1e308)]',0,2)
+----
+path cost overflow
+
+statement error
+SELECT * FROM petgraph_dijkstra('[(0,1,1e308),(1,2,1e308)]',0)
+----
+path cost overflow
+
+query R
+SELECT * FROM petgraph_distance('[(0,1,1e308),(1,2,1e308),(0,3,1)]',0,3)
+----
+1
+
+query R
+SELECT distance FROM petgraph_dijkstra('[(0,1,1e308),(1,2,1e308),(0,2,7)]',0) WHERE node=2
+----
+7
+
+query IR
+SELECT * FROM petgraph_dijkstra('[(0,10,0),(10,2,2),(4,2,3)]',0)
+----
+0	0
+2	2
+4	inf
+10	0
+
+query III
+SELECT node,coalesce(nearest_source,999),distance FROM petgraph_multi_source_dijkstra('[(8,2,0),(2,8,0),(2,4,3),(8,4,3),(7,7,1)]',[8,2,8]) ORDER BY node
+----
+2	2	0
+4	2	3
+7	999	inf
+8	2	0
+
+query IIII
+SELECT * FROM petgraph_od_distances('[(1,2,3),(2,3,4),(1,3,10)]',[1,3,1,2,1],[3,1,3,2,2]) ORDER BY request_id
+----
+1	1	3	7
+2	3	1	inf
+3	1	3	7
+4	2	2	0
+5	1	2	3
+
+query I
+SELECT count(*) FROM petgraph_od_distances('[(1,2)]',[],[])
+----
+0
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2)]',[])
+----
+nonempty
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2)]',[1,NULL])
+----
+NULL
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2)]',[1,2],[2])
+----
+length mismatch
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2)]',[1],[3])
+----
+not in graph
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2,-1)]',[1])
+----
+nonnegative
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2,1e308),(2,3,1e308)]',[1],[3])
+----
+path cost overflow
+
+query R
+SELECT distance FROM petgraph_od_distances('[(1,2,1e308),(2,3,1e308),(1,4,3)]',[1],[4])
+----
+3
+
+statement error
+SELECT * FROM petgraph_multi_source_dijkstra('[(1,2,1e308),(2,3,1e308)]',[1])
+----
+path cost overflow
+
+query I
+SELECT count(*) FROM petgraph_od_distances('[(1,2,1e16),(2,3,1),(3,4,1)]',[1,2,3],[4,4,4]) WHERE origin=1 AND distance=1e16
+----
+1
+
+query IR
+SELECT nearest_source,distance FROM petgraph_multi_source_dijkstra('[(1,3,1),(2,3,0),(3,4,1e16)]',[2,1]) WHERE node=4
+----
+1	1e16
+
+query I
+SELECT nearest_source FROM petgraph_multi_source_dijkstra('[(1,2,1e308),(2,3,1e308),(4,3,1)]',[1,4]) WHERE node=3
+----
+4
+
+statement error
+SELECT * FROM petgraph_od_distances('[(1,2)]',NULL,[2])
+----
+NULL
+
+query IR
+FROM petgraph_within_distance('[(1,2,0),(2,3,2),(1,4,3)]',1,2) ORDER BY node
+----
+1	0
+2	0
+3	2
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',1,'inf'::DOUBLE)
+----
+finite nonnegative
+
+query I
+SELECT petgraph_cache_varchar([{src:'1',dst:'杭州',weight:2},{src:'001',dst:'杭州',weight:2},{src:'x',dst:'x',weight:0}],'r14',0)
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_multi_source_dijkstra_varchar('@r14',['1','001']),recursive:=true)) WHERE (node='杭州' AND nearest_source='001') OR (node='x' AND nearest_source IS NULL AND isinf(distance))
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_od_distances_varchar('@r14',['杭州','001','x'],['001','001','001']),recursive:=true)) WHERE (request_id=1 AND destination='001' AND distance=2) OR (request_id=2 AND distance=0) OR (request_id=3 AND isinf(distance))
+----
+3
+
+query I
+SELECT len(petgraph_within_distance_varchar('@r14','杭州',2))
+----
+3
+
+query I
+SELECT petgraph_cache_bigint([{src:9007199254740993::BIGINT,dst:0,weight:1},{src:9007199254740992::BIGINT,dst:0,weight:1}],'b14',1)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_multi_source_dijkstra_bigint('@b14',[9007199254740993,9007199254740992]),recursive:=true)) WHERE node=0 AND nearest_source=9007199254740992
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_od_distances_bigint('@b14',[9007199254740993],[0]),recursive:=true)) WHERE origin=9007199254740993 AND distance=1
+----
+1
+
+query I
+SELECT len(petgraph_within_distance_bigint('@b14',9007199254740993,0))
+----
+1
+
+statement error
+SELECT petgraph_od_distances_varchar('@r14',['1'],[NULL])
+----
+NULL
+
+statement error
+SELECT petgraph_multi_source_dijkstra_bigint('@r14',[1])
+----
+type mismatch
+
+query I
+SELECT petgraph_cache([{src:1,dst:2,weight:3},{src:2,dst:3,weight:1}],'u14',0)
+----
+2
+
+query IR
+SELECT nearest_source,distance FROM petgraph_multi_source_dijkstra('@u14',[3]) WHERE node=1
+----
+3	4
+
+query R
+SELECT distance FROM petgraph_od_distances('@u14',[3,2],[1,1]) ORDER BY request_id
+----
+4
+3
+
+query I
+SELECT count(*) FROM petgraph_within_distance('@u14',3,4)
+----
+3
+
+statement ok
+SELECT * FROM petgraph_drop_graph('r14')
+
+statement ok
+SELECT * FROM petgraph_drop_graph('b14')
+
+statement ok
+SELECT * FROM petgraph_drop_graph('u14')
+
+statement error
+FROM petgraph_within_distance(NULL,1,5)
+----
+NULL graph parameter
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',NULL,5)
+----
+NULL graph parameter
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',1,NULL)
+----
+NULL graph parameter
+
+query I
+SELECT count(*) FROM petgraph_within_distance('[(1,2,0),(2,3,1)]',1,0)
+----
+2
+
+statement error
+FROM petgraph_within_distance('[(1,2)]',1,-1)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_od_distances('[(1,0),(0,3)]',[1,NULL,3],[1,2])
+----
+NULL node
+
+query IIIR
+FROM petgraph_k_nearest_sources('[(2,3,1),(1,3,1),(1,3,4),(3,4,1),(9,9,1)]',[2,1,1],3) ORDER BY node,rank
+----
+1	1	1	0
+2	1	2	0
+3	1	1	1
+3	2	2	1
+4	1	1	2
+4	2	2	2
+
+query IIIR
+FROM petgraph_k_nearest_sources_within('[(2,1,0),(1,2,0),(2,3,2)]',[2,1],2147483647,0) ORDER BY node,rank
+----
+1	1	1	0
+1	2	2	0
+2	1	1	0
+2	2	2	0
+
+query I
+SELECT source FROM petgraph_k_nearest_sources('[(1,3,1),(2,3,0),(3,4,1e16)]',[2,1],1) WHERE node=4
+----
+1
+
+query I
+SELECT petgraph_cache_varchar([{src:'1',dst:'杭州',weight:2},{src:'001',dst:'杭州',weight:2}],'k15',0)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_k_nearest_sources_varchar('@k15',['1','001'],2),recursive:=true)) WHERE node='杭州' AND ((rank=1 AND source='001') OR (rank=2 AND source='1'))
+----
+2
+
+query I
+SELECT len(petgraph_k_nearest_sources_within_varchar('@k15',['杭州'],2,2))
+----
+3
+
+statement ok
+FROM petgraph_drop_graph('k15')
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2,1e308),(2,3,1e308)]',[1,2],2)
+----
+path cost overflow
+
+query I
+SELECT count(*) FROM petgraph_k_nearest_sources('[(1,2,1e308),(2,3,1e308)]',[1,2],1)
+----
+3
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[],1)
+----
+nonempty
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[1],0)
+----
+positive
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[1],-1)
+----
+positive
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[1],NULL)
+----
+NULL
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[NULL],2)
+----
+NULL
+
+statement error
+FROM petgraph_k_nearest_sources('[(1,2)]',[3],1)
+----
+not in graph
+
+statement error
+FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,NULL)
+----
+NULL
+
+statement error
+FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,'NaN'::DOUBLE)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_k_nearest_sources_within('[(1,2)]',[1],2,-1)
+----
+finite nonnegative
+
+query IIIIIII
+SELECT node,coalesce(nearest_source,-1),coalesce(nearest_distance,-1),coalesce(backup_source,-1),coalesce(backup_distance,-1),coverage_count,coalesce(failure_penalty,-1) FROM petgraph_service_coverage('[(1,4,2),(2,4,3),(3,4,3),(1,5,4),(9,9,0)]',[3,2,1,1],3) ORDER BY node
+----
+1	1	0	-1	-1	1	-1
+2	2	0	-1	-1	1	-1
+3	3	0	-1	-1	1	-1
+4	1	2	2	3	3	1
+5	-1	-1	-1	-1	0	-1
+9	-1	-1	-1	-1	0	-1
+
+query IIIIIR
+FROM petgraph_service_failure_impact('[(1,4,2),(2,4,3),(3,4,3),(1,5,4),(9,9,0)]',[3,2,1,1],3) ORDER BY source
+----
+1	2	1	1	1	1
+2	1	1	0	0	0
+3	1	1	0	0	0
+
+query IIIIIR
+FROM petgraph_service_failure_impact('[(1,2,0),(2,1,0),(2,3,1)]',[2,1],1) ORDER BY source
+----
+1	3	0	3	0	0
+2	0	0	0	0	0
+
+query IIIIIR
+FROM petgraph_service_failure_impact('[(2,1,1),(1,3,2)]',[1,2],3) ORDER BY source
+----
+1	2	0	2	2	2
+2	1	1	0	0	0
+
+query I
+SELECT petgraph_cache_varchar([{src:'001',dst:'杭州',weight:1},{src:'1',dst:'杭州',weight:2}],'s16',0)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_service_coverage_varchar('@s16',['1','001'],2),recursive:=true)) WHERE nearest_source='001' AND node='杭州' AND backup_source='1' AND failure_penalty=1
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT unnest(petgraph_service_failure_impact_varchar('@s16',['1','001'],2),recursive:=true)) WHERE source='001' AND assigned_count=2 AND lost_count=1 AND total_extra_distance=1
+----
+1
+
+statement ok
+FROM petgraph_drop_graph('s16')
+
+statement error
+FROM petgraph_service_coverage('[(1,2)]',[],2)
+----
+nonempty
+
+statement error
+FROM petgraph_service_failure_impact('[(1,2)]',[1],-1)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_service_coverage('[(1,2)]',[1],NULL)
+----
+NULL
+
+statement error
+FROM petgraph_service_failure_impact('[(1,2)]',[NULL],0)
+----
+NULL
+
+statement error
+FROM petgraph_service_failure_impact('[(1,3,0),(1,4,0),(2,3,1e308),(2,4,1e308)]',[1,2],1e308)
+----
+total extra distance overflow
+
+query IIIRIR
+FROM petgraph_max_coverage_weighted('[(1,10,1),(2,11,1),(2,12,1),(3,10,1),(3,12,1)]',[1],[1,3,2,2],2,1,[10,11,12],[7,2,4])
+----
+1	2	2	6	3	13
+
+query IIIRIR
+FROM petgraph_max_coverage('[(1,2,1),(3,2,1)]',[],[3,1],5,1) ORDER BY step
+----
+1	1	2	2	2	2
+2	3	1	1	3	3
+
+query IIIRIR
+FROM petgraph_max_coverage_weighted('[(1,10),(1,11),(1,12),(1,13),(2,10),(2,11),(2,14),(3,12),(3,13),(3,15)]',[],[1,2,3],2,1,[10,11,12,13,14,15],[1,1,1,1,1,1]) ORDER BY step
+----
+1	1	4	4	4	4
+2	2	1	1	5	5
+
+query I
+SELECT count(*) FROM petgraph_max_coverage('[(1,2)]',[],[1],0,1)
+----
+0
+
+query I
+SELECT count(*) FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],2,1,[2],[0])
+----
+0
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2],[NULL])
+----
+NULL
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2],[-1])
+----
+finite nonnegative
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2,2],[1,2])
+----
+duplicate demand
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[],[1])
+----
+length mismatch
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[1,2],[1e308,1e308])
+----
+overflow
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],-1,1,[],[])
+----
+nonnegative
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,-1,[],[])
+----
+nonnegative
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[1],1,1,[2],['nan'::double])
+----
+finite
+
+statement error
+FROM petgraph_max_coverage_weighted('[(1,2)]',[],[NULL],1,1,[],[])
+----
+NULL
+
+query IRRI
+FROM petgraph_p_median_weighted('[(1,10,3),(1,11,3),(2,10,0),(2,11,9),(3,10,9),(3,11,0)]',[],[3,2,1],2,[10,11],[1,1]) ORDER BY site
+----
+2	3	0	1
+3	3	0	1
+
+query IRRI
+FROM petgraph_p_median('[(1,2,2),(2,1,2)]',[],[2,1,1],1)
+----
+1	2	2	0
+
+query IRRI
+FROM petgraph_p_median_weighted('[(1,2,2),(2,3,2),(4,4,0)]',[1,1],[1,2,3,3],1,[2,3,4],[1,5,0])
+----
+3	2	2	0
+
+statement error
+FROM petgraph_p_median('[(1,2)]',[],[2],1)
+----
+unreachable demand
+
+statement error
+FROM petgraph_p_median('[(1,2)]',[1],[1,2,2],2)
+----
+distinct new candidates
+
+statement error
+FROM petgraph_p_median_weighted('[(1,2)]',[],[1],1,[2],[NULL])
+----
+NULL
+
+statement error
+FROM petgraph_p_median_weighted('[(1,2)]',[],[1],1,[2],[0])
+----
+positive demand
+
+statement error
+FROM petgraph_p_median_weighted('[(1,2,1e308)]',[],[1],1,[2],[2])
+----
+cost overflow
+
+query IRRI
+FROM petgraph_p_center_weighted('[(1,10,0),(1,11,8),(2,10,5),(2,11,5)]',[],[1,2],1,[10,11],[1,1])
+----
+2	5	5	0
+
+query IRI
+FROM petgraph_p_center_weighted_exact('[(1,10,0),(1,11,8),(2,10,5),(2,11,5)]',[],[1,2],1,[10,11],[1,1])
+----
+2	5	2
+
+query IRI
+FROM petgraph_p_median_weighted_exact('[(1,10,0),(1,11,8),(2,10,5),(2,11,5)]',[],[1,2],1,[10,11],[1,1])
+----
+1	8	2
+
+query IRI
+FROM petgraph_max_coverage_weighted_exact('[(1,10),(1,11),(1,12),(1,13),(2,10),(2,11),(2,14),(3,12),(3,13),(3,15)]',[],[1,2,3],2,1,[10,11,12,13,14,15],[1,1,1,1,1,1]) ORDER BY site
+----
+2	6	3
+3	6	3
+
+query IRI
+FROM petgraph_max_coverage_weighted_exact('[(1,2,1),(3,2,0)]',[1],[3,2,1,3],1,1,[2],[7])
+----
+2	7	2
+
+query IRI
+FROM petgraph_p_center_weighted_exact('[(1,2,2),(3,2,0)]',[],[3,1],1,[1,2],[0,2])
+----
+3	0	2
+
+statement error
+FROM petgraph_p_center_exact('[(1,2)]',[],[2],1)
+----
+no feasible combination
+
+statement error
+FROM petgraph_max_coverage_exact('[(1,2)]',[],[1],1,-1)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_p_center_weighted_exact('[(1,2,1e308)]',[],[1],1,[2],[2])
+----
+cost overflow
+
+statement error
+FROM petgraph_p_center_exact('[(1,2)]',[],[1],0)
+----
+p must be positive
+
+query IIIIRR
+FROM petgraph_min_cost_assignment('[(1,10,1),(1,11,2),(2,10,2),(2,11,100)]',[1,2],[1,1],[10,11],[1,1]) ORDER BY demand
+----
+10	2	1	0	2	2
+11	1	1	0	2	2
+
+query IIIIRR
+SELECT demand,coalesce(site,-1),assigned,unmet,coalesce(unit_cost,-1),coalesce(total_cost,-1) FROM petgraph_min_cost_assignment_within('[(1,10,0.5),(2,10,1),(2,11,2)]',[1,2],[2,2],[10,11],[3,2],1) ORDER BY demand,site
+----
+10	1	2	0	0.5	1
+10	2	1	0	1	1
+11	-1	0	2	-1	-1
+
+query IIIIRR
+FROM petgraph_min_cost_assignment_within('[(1,2,0),(2,1,0)]',[2],[4],[1],[2],0)
+----
+1	2	2	0	0	0
+
+query I
+SELECT count(*) FROM petgraph_min_cost_assignment('[(1,2)]',[1],[3],[],[])
+----
+0
+
+query I
+SELECT unmet=9007199254740993 AND site IS NULL AND unit_cost IS NULL AND total_cost IS NULL FROM petgraph_min_cost_assignment('[(1,2)]',[],[],[2],[9007199254740993])
+----
+1
+
+statement error
+FROM petgraph_min_cost_assignment('[(1,2)]',[1],[-1],[2],[1])
+----
+nonnegative
+
+statement error
+FROM petgraph_min_cost_assignment('[(1,2)]',[1,1],[1,2],[2],[1])
+----
+duplicate
+
+statement error
+FROM petgraph_min_cost_assignment('[(1,2)]',[1],[1],[2],[])
+----
+length mismatch
+
+statement error
+FROM petgraph_min_cost_assignment('[(1,2)]',[1],[NULL],[2],[1])
+----
+NULL
+
+statement error
+FROM petgraph_min_cost_assignment_within('[(1,2)]',[1],[1],[2],[1],-1)
+----
+finite nonnegative
+
+statement error
+FROM petgraph_min_cost_assignment('[(1,3,1e-100),(2,3,1)]',[1,2],[1,1],[3],[2])
+----
+exact integer solver
+
+query I
+SELECT assigned=9007199254740993 AND unmet=0 FROM petgraph_min_cost_assignment('[(1,2,0)]',[1],[9007199254740993],[2],[9007199254740993])
+----
+1
+
+query I
+SELECT count(*) FROM petgraph_min_cost_assignment('[(1,10,1.0000000000000002),(2,10,1)]',[1,2],[1,1],[10],[1]) WHERE site=2
+----
+1
+
+statement error
+FROM petgraph_min_cost_assignment('[(1,2,1e308)]',[1],[3],[2],[3])
+----
+total cost overflow
+
+query IIIIRRII
+SELECT demand,coalesce(site,-1),assigned,unmet,coalesce(unit_cost,-1),coalesce(total_cost,-1),is_new,combinations_checked FROM petgraph_capacitated_p_median_exact('[(1,10,1),(2,10,0),(3,10,2),(3,11,3)]',[1],[1],[2,3],[1,3],1,[10,11],[2,3]) ORDER BY demand,site NULLS LAST
+----
+10	1	1	0	1	1	0	2
+10	3	1	0	2	2	1	2
+11	3	2	0	3	6	1	2
+11	-1	0	1	-1	-1	0	2
+
+query IRI
+SELECT site,total_cost,combinations_checked FROM petgraph_capacitated_p_median_exact('[(1,3,1),(2,3,0.5)]',[],[],[1,2],[1,1],1,[3],[1])
+----
+2	0.5	2
+
+query I
+SELECT count(*) FROM petgraph_capacitated_p_median_within_exact('[(1,3,1),(2,3,1)]',[],[],[2,1],[1,1],1,[3],[2],0) WHERE demand IS NULL AND site=1 AND is_new=1 AND unit_cost IS NULL AND total_cost IS NULL
+----
+1
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[1],[1],[1],[2],1,[2],[3])
+----
+overlaps
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[],[],[1],[0],1,[2],[3])
+----
+positive candidate capacity
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[],[],[1],[1],2,[2],[3])
+----
+candidate count
+
+statement error
+FROM petgraph_capacitated_p_median_exact('[(1,2)]',[],[],[1],[1],1,[2],[0])
+----
+positive demand
+
+statement error
+FROM petgraph_capacitated_p_median_within_exact('[(1,2)]',[],[],[1],[1],1,[2],[3],NULL)
+----
+NULL
+
+query IIIIIIIIIIIIRRR
+FROM petgraph_capacitated_failure_impact('[(1,10,1),(2,10,2),(2,11,1)]',[1,2],[2,2],[10,11],[2,1]) ORDER BY site
+----
+1	2	3	0	2	1	1	1	0	1	0	1	3	3	0
+2	1	3	0	2	1	1	1	0	0	1	0	3	2	-1
+
+query IIIIR
+SELECT site,baseline_load,added_unmet,reassigned,cost_delta FROM petgraph_capacitated_failure_impact('[(1,10,0),(2,10,1),(2,11,0),(3,11,1)]',[1,2,3],[1,1,1],[10,11],[1,1]) ORDER BY site
+----
+1	1	0	2	2
+2	1	0	1	1
+3	0	0	0	0
+
+query IIII
+SELECT site,added_unmet,unreachable_unmet,capacity_unmet FROM petgraph_capacitated_failure_impact_within('[(2,1,1),(1,3,1)]',[1,2],[1,1],[3],[2],2) ORDER BY site
+----
+1	1	0	1
+2	1	0	1
+
+query III
+SELECT site,baseline_unmet,unreachable_unmet FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[0],[2],[3])
+----
+1	3	3
+
+query I
+SELECT count(*) FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[],[],[2],[3])
+----
+0
+
+query III
+SELECT site,baseline_served,unmet FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[1],[],[])
+----
+1	0	0
+
+statement error
+FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1,1],[1,2],[2],[1])
+----
+duplicate assignment ID
+
+statement error
+FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[1],[1,2],[9223372036854775807,1])
+----
+total demand exceeds BIGINT
+
+statement error
+FROM petgraph_capacitated_failure_impact_within('[(1,2,0)]',[1],[1],[2],[1],-1)
+----
+nonnegative radius
+
+statement error
+FROM petgraph_capacitated_failure_impact('[(1,2,0)]',[1],[NULL],[2],[1])
+----
+NULL
+
+query IIIII
+SELECT DISTINCT site,worst_site,worst_served,worst_unmet,combinations_checked FROM petgraph_robust_p_median_exact('[(1,10,1),(2,10,0),(3,10,2)]',[1],[4],[2,3],[1,3],1,[10],[4]) WHERE is_new=1
+----
+3	1	3	1	2
+
+query IIIII
+SELECT site,worst_site,worst_served,worst_unmet,combinations_checked FROM petgraph_robust_p_median_within_exact('[(1,10,1),(2,10,0),(3,10,2)]',[1],[4],[2,3],[1,3],1,[10],[4],1) WHERE is_new=1
+----
+2	1	1	3	2
+
+query IIII
+SELECT site,worst_site,worst_served,worst_unmet FROM petgraph_robust_p_median_exact('[(1,10,1),(2,10,0)]',[],[],[2,1],[2,3],1,[10],[4]) WHERE is_new=1
+----
+1	1	0	4
+
+query IIII
+SELECT site,worst_site,worst_served,worst_unmet FROM petgraph_robust_p_median_exact('[(1,10,1),(2,10,1),(3,10,1)]',[3],[1],[2,1],[1,1],1,[10],[2]) WHERE is_new=1
+----
+1	1	1	1
+
+statement error
+FROM petgraph_robust_p_median_exact('[(1,2)]',[],[],[1],[1],1,[1,2],[9223372036854775807,1])
+----
+total demand exceeds BIGINT
+
+query III
+SELECT DISTINCT site,plans_evaluated,swaps FROM petgraph_capacitated_p_median('[(1,10,1),(1,11,1),(1,12,1),(1,13,1),(2,10,1),(2,11,1),(2,14,1),(3,12,1),(3,13,1),(3,15,1)]',[],[],[3,1,2],[3,4,3],2,[10,11,12,13,14,15],[1,1,1,1,1,1]) ORDER BY site
+----
+2	9	1
+3	9	1
+
+query IIR
+SELECT sum(assigned),sum(unmet),sum(total_cost) FROM petgraph_capacitated_p_median('[(1, 11, 1), (1, 12, 1), (1, 13, 1), (1, 14, 1), (1, 15, 1), (1, 16, 1), (2, 17, 1), (2, 18, 1), (2, 19, 1), (2, 20, 1), (3, 11, 1), (3, 12, 1), (3, 13, 1), (3, 17, 1), (3, 18, 1), (3, 21, 1), (4, 14, 1), (4, 15, 1), (4, 16, 1), (4, 19, 1), (4, 20, 1), (4, 22, 1)]',[],[],[1,2,3,4],[6,6,6,6],2,range(11,23)::int[],repeat([1],12))
+----
+10	2	10
+
+query IIR
+SELECT sum(assigned),sum(unmet),sum(total_cost) FROM petgraph_capacitated_p_median_exact('[(1, 11, 1), (1, 12, 1), (1, 13, 1), (1, 14, 1), (1, 15, 1), (1, 16, 1), (2, 17, 1), (2, 18, 1), (2, 19, 1), (2, 20, 1), (3, 11, 1), (3, 12, 1), (3, 13, 1), (3, 17, 1), (3, 18, 1), (3, 21, 1), (4, 14, 1), (4, 15, 1), (4, 16, 1), (4, 19, 1), (4, 20, 1), (4, 22, 1)]',[],[],[1,2,3,4],[6,6,6,6],2,range(11,23)::int[],repeat([1],12))
+----
+12	0	12
+
+statement error
+FROM petgraph_capacitated_p_median('[(1,2)]',[1],[1],[1],[2],1,[2],[1])
+----
+overlaps
+
+statement error
+FROM petgraph_capacitated_p_median_within('[(1,2)]',[],[],[1],[2],1,[2],[1],NULL)
+----
+NULL
+
+query IIIIIIII
+SELECT DISTINCT site,worst_site,worst_served,worst_unmet,plans_evaluated,swaps,plans_pruned,outages_evaluated FROM petgraph_robust_p_median('[(1,10,1),(2,10,2),(3,10,0)]',[1],[4],[3,2],[1,3],1,[10],[4]) WHERE is_new=1
+----
+2	1	3	1	2	0	1	3
+
+query IIIIII
+SELECT DISTINCT site,worst_site,worst_served,worst_unmet,plans_pruned,outages_evaluated FROM petgraph_robust_p_median('[(1,10,2),(2,10,1),(3,10,0)]',[1],[2],[2,3],[2,2],1,[10],[2]) WHERE is_new=1
+----
+3	1	2	0	0	4
+
+query IIII
+SELECT site,worst_site,worst_served,worst_unmet FROM petgraph_robust_p_median_within('[(1,10,1),(2,10,0)]',[],[],[2,1],[2,3],1,[10],[4],1) WHERE is_new=1
+----
+1	1	0	4
+
+query IIII
+SELECT DISTINCT worst_site,worst_served,plans_evaluated,outages_evaluated FROM petgraph_robust_p_median('[(1,10,0),(2,10,0),(3,10,0)]',[3],[0],[2,1],[2,2],2,[10],[2])
+----
+1	2	1	2
+
+statement error
+FROM petgraph_robust_p_median('[(1,2)]',[],[],[1],[1],1,[1,2],[9223372036854775807,1])
+----
+total demand exceeds BIGINT
+
+statement error
+FROM petgraph_robust_p_median_within('[(1,2)]',[],[],[1],[1],1,[2],[1],-1)
+----
+nonnegative radius
+
+query IIRIII
+SELECT sum(assigned),sum(unmet),sum(total_cost),min(swaps),min(double_swaps),min(plans_evaluated) FROM petgraph_capacitated_p_median_2swap('[(1, 11, 1), (1, 12, 1), (1, 13, 1), (1, 14, 1), (1, 15, 1), (1, 16, 1), (2, 17, 1), (2, 18, 1), (2, 19, 1), (2, 20, 1), (3, 11, 1), (3, 12, 1), (3, 13, 1), (3, 17, 1), (3, 18, 1), (3, 21, 1), (4, 14, 1), (4, 15, 1), (4, 16, 1), (4, 19, 1), (4, 20, 1), (4, 22, 1)]',[],[],[1,2,3,4],[6,6,6,6],2,range(11,23)::int[],repeat([1],12))
+----
+12	0	12	1	1	17
+
+# A strict two-swap optimum can still miss a three-site replacement.
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_2swap('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (5, 11, 1), (6, 12, 1), (4, 13, 1), (5, 14, 1), (6, 15, 1), (4, 16, 1), (5, 17, 1), (6, 18, 1), (4, 19, 1), (5, 20, 1), (6, 21, 1)]',[],[],[1,2,3,4,5,6],repeat([9],6),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+21	3
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_exact('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (5, 11, 1), (6, 12, 1), (4, 13, 1), (5, 14, 1), (6, 15, 1), (4, 16, 1), (5, 17, 1), (6, 18, 1), (4, 19, 1), (5, 20, 1), (6, 21, 1)]',[],[],[1,2,3,4,5,6],repeat([9],6),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+24	0
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_multistart('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (5, 11, 1), (6, 12, 1), (4, 13, 1), (5, 14, 1), (6, 15, 1), (4, 16, 1), (5, 17, 1), (6, 18, 1), (4, 19, 1), (5, 20, 1), (6, 21, 1)]',[],[],[1,2,3,4,5,6],repeat([9],6),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+24	0
+
+query IIII
+SELECT (min(outages_evaluated)<147)::int,(min(bound_hits)>0)::int,min(plans_evaluated),min(plans_pruned) FROM petgraph_robust_p_median_multistart('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (5, 11, 1), (6, 12, 1), (4, 13, 1), (5, 14, 1), (6, 15, 1), (4, 16, 1), (5, 17, 1), (6, 18, 1), (4, 19, 1), (5, 20, 1), (6, 21, 1)]',[],[],[1,2,3,4,5,6],repeat([9],6),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+1	1	255	43
+
+# Same candidate profiles, different business IDs. Cyclic seeds are label-sensitive.
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_multistart('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 10, 1), (3, 13, 1), (3, 16, 1), (3, 19, 1), (4, 16, 1), (4, 17, 1), (4, 18, 1), (5, 10, 1), (5, 11, 1), (5, 12, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1), (7, 13, 1), (7, 14, 1), (7, 15, 1), (8, 16, 1), (8, 17, 1), (8, 18, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([9],9),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+21	3
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_exact('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 10, 1), (3, 13, 1), (3, 16, 1), (3, 19, 1), (4, 16, 1), (4, 17, 1), (4, 18, 1), (5, 10, 1), (5, 11, 1), (5, 12, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1), (7, 13, 1), (7, 14, 1), (7, 15, 1), (8, 16, 1), (8, 17, 1), (8, 18, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([9],9),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+24	0
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_multistart('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (4, 11, 1), (4, 12, 1), (5, 13, 1), (5, 14, 1), (5, 15, 1), (6, 16, 1), (6, 17, 1), (6, 18, 1), (7, 10, 1), (7, 13, 1), (7, 16, 1), (7, 19, 1), (8, 11, 1), (8, 14, 1), (8, 17, 1), (8, 20, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([9],9),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+24	0
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_exact('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (4, 11, 1), (4, 12, 1), (5, 13, 1), (5, 14, 1), (5, 15, 1), (6, 16, 1), (6, 17, 1), (6, 18, 1), (7, 10, 1), (7, 13, 1), (7, 16, 1), (7, 19, 1), (8, 11, 1), (8, 14, 1), (8, 17, 1), (8, 20, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([9],9),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+24	0
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_diverse('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 10, 1), (3, 13, 1), (3, 16, 1), (3, 19, 1), (4, 16, 1), (4, 17, 1), (4, 18, 1), (5, 10, 1), (5, 11, 1), (5, 12, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1), (7, 13, 1), (7, 14, 1), (7, 15, 1), (8, 16, 1), (8, 17, 1), (8, 18, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([9],9),3,range(10,22)::int[],[3,3,3,2,2,2,2,2,2,1,1,1])
+----
+24	0
+
+# Identical service profiles remain independent facilities.
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_diverse('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (4, 13, 1), (4, 16, 1), (4, 19, 1), (5, 10, 1), (5, 13, 1), (5, 16, 1), (5, 19, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1), (7, 11, 1), (7, 14, 1), (7, 17, 1), (7, 20, 1), (8, 12, 1), (8, 15, 1), (8, 18, 1), (8, 21, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([15],9),3,range(10,22)::int[],[5,5,5,4,4,4,4,4,4,1,1,1])
+----
+42	0
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_exact('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (4, 13, 1), (4, 16, 1), (4, 19, 1), (5, 10, 1), (5, 13, 1), (5, 16, 1), (5, 19, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1), (7, 11, 1), (7, 14, 1), (7, 17, 1), (7, 20, 1), (8, 12, 1), (8, 15, 1), (8, 18, 1), (8, 21, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],repeat([15],9),3,range(10,22)::int[],[5,5,5,4,4,4,4,4,4,1,1,1])
+----
+42	0
+
+query III
+SELECT sum(assigned),sum(unmet),min(starts) FROM petgraph_capacitated_p_median_diverse('[(1,10,1),(2,10,1),(3,10,1),(4,10,1),(5,10,1),(6,10,1),(11,11,0)]',[],[],[1,2,3,4,5,6],repeat([1],6),3,[10,11],[3,2])
+----
+3	2	1
+
+query II
+SELECT sum(assigned),sum(unmet) FROM petgraph_capacitated_p_median_diverse('[(1, 10, 1), (1, 11, 1), (1, 12, 1), (2, 13, 1), (2, 14, 1), (2, 15, 1), (3, 16, 1), (3, 17, 1), (3, 18, 1), (4, 10, 1), (4, 13, 1), (4, 16, 1), (4, 19, 1), (5, 10, 1), (5, 13, 1), (5, 16, 1), (5, 19, 1), (6, 11, 1), (6, 14, 1), (6, 17, 1), (6, 20, 1), (7, 11, 1), (7, 14, 1), (7, 17, 1), (7, 20, 1), (8, 12, 1), (8, 15, 1), (8, 18, 1), (8, 21, 1), (9, 12, 1), (9, 15, 1), (9, 18, 1), (9, 21, 1)]',[],[],range(1,10)::int[],[15,15,15,15,14,15,14,15,14],3,range(10,22)::int[],[5,5,5,4,4,4,4,4,4,1,1,1])
+----
+42	0
+
+query I
+SELECT petgraph_cache_csr([{src:5,dst:1,weight:9},{src:5,dst:1,weight:0},{src:1,dst:2,weight:3},{src:2,dst:2,weight:0}], 'packed', 0)
+----
+4
+
+query IR
+SELECT * FROM petgraph_dijkstra('@packed',2) ORDER BY node
+----
+1	3
+2	0
+5	3
+
+query R
+SELECT * FROM petgraph_distance('@packed',2,5)
+----
+3
+
+query II
+SELECT nodes,edges FROM petgraph_cache_stats() WHERE name='packed'
+----
+3	4
+
+statement error
+SELECT * FROM petgraph_pagerank('@packed',0.85,5)
+
+statement error
+SELECT petgraph_cache_csr([{src:1,dst:2,weight:-1}],'packed',1)
+
+query R
+SELECT * FROM petgraph_distance('@packed',5,2)
+----
+3
+
+statement ok
+SELECT * FROM petgraph_drop_graph('packed')

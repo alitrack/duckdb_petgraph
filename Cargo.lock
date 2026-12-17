@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "ac-library-rs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f224825847080e387f2f23822f307f5b0e41f3f9d70076ea0452c7b032d603c9"
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -161,6 +167,9 @@ dependencies = [
 name = "duckdb_petgraph"
 version = "0.5.0"
 dependencies = [
+ "ac-library-rs",
+ "cc",
+ "itertools",
  "libduckdb-sys",
  "petgraph",
  "quack-rs",
