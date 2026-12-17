@@ -19,6 +19,9 @@ impl Index<&NodeIndex> for Reverse {
 pub(super) enum Forward {
     Dense { base: i32, slots: Vec<NodeIndex> },
     Sparse(HashMap<i32, NodeIndex>),
+    // A gapless business-ID range mapped without a lookup table. The
+    // internal index is the ID offset, so replay can use arithmetic.
+    Offset { base: i32, len: u32 },
 }
 impl Default for Forward {
     fn default() -> Self {
@@ -41,6 +44,9 @@ impl Forward {
     // Once the dictionary is complete, a bad first-seen order need not force
     // hash lookups during replay. Only convert a gapless, cheaper domain.
     pub(super) fn compact(&mut self, rev: &Reverse) {
+        if matches!(self, Self::Offset { .. }) {
+            return;
+        }
         if let Self::Dense { slots, .. } = self {
             if slots.len() > 16 + 2 * rev.0.len() {
                 *self = Self::Sparse(
@@ -78,14 +84,24 @@ impl Forward {
         match self {
             Self::Dense { slots, .. } => slots.capacity() * size_of::<NodeIndex>(),
             Self::Sparse(map) => map.capacity() * size_of::<(i32, NodeIndex)>(),
+            Self::Offset { .. } => 0,
         }
     }
-    pub(super) fn get(&self, id: &i32) -> Option<&NodeIndex> {
+    pub(super) fn get(&self, id: &i32) -> Option<NodeIndex> {
         match self {
-            Self::Sparse(map) => map.get(id),
+            Self::Sparse(map) => map.get(id).copied(),
             Self::Dense { base, slots } => {
                 let offset = usize::try_from(i64::from(*id) - i64::from(*base)).ok()?;
-                slots.get(offset).filter(|&&n| n != NodeIndex::end())
+                slots
+                    .get(offset)
+                    .filter(|&&n| n != NodeIndex::end())
+                    .copied()
+            }
+            Self::Offset { base, len } => {
+                let offset = i64::from(*id) - i64::from(*base);
+                (0..i64::from(*len))
+                    .contains(&offset)
+                    .then(|| NodeIndex::new(offset as usize))
             }
         }
     }
@@ -141,7 +157,20 @@ impl Forward {
 impl Index<&i32> for Forward {
     type Output = NodeIndex;
     fn index(&self, id: &i32) -> &NodeIndex {
-        self.get(id).expect("known graph ID")
+        match self {
+            Self::Dense { base, slots } => {
+                let offset = usize::try_from(i64::from(*id) - i64::from(*base))
+                    .ok()
+                    .and_then(|i| slots.get(i))
+                    .filter(|&&n| n != NodeIndex::end())
+                    .expect("known graph ID");
+                offset
+            }
+            Self::Sparse(map) => map.get(id).expect("known graph ID"),
+            Self::Offset { .. } => {
+                panic!("offset index has no addressable slot")
+            }
+        }
     }
 }
 #[cfg(test)]
@@ -195,7 +224,7 @@ fn compact_shuffled_ids_without_renumbering() {
         ids.compact(&rev);
         assert!(ids.is_dense());
         for (i, key) in rev.0.iter().enumerate() {
-            assert_eq!(ids.get(key), Some(&NodeIndex::new(i)));
+            assert_eq!(ids.get(key), Some(NodeIndex::new(i)));
         }
     }
 }
@@ -211,6 +240,15 @@ fn bounded_slots_handle_gaps_and_extremes() {
     assert_eq!(ids.get(&0), None);
     ids.compact(&rev);
     assert!(!ids.is_dense());
-    assert_eq!(ids.get(&499), Some(&NodeIndex::new(0)));
-    assert_eq!(ids.get(&-500), Some(&NodeIndex::new(1)));
+    assert_eq!(ids.get(&499), Some(NodeIndex::new(0)));
+    assert_eq!(ids.get(&-500), Some(NodeIndex::new(1)));
+}
+#[test]
+fn offset_maps_a_gapless_range_without_storage() {
+    let ids = Forward::Offset { base: -3, len: 5 };
+    assert_eq!(ids.storage(), 0);
+    assert_eq!(ids.get(&-4), None);
+    assert_eq!(ids.get(&-3), Some(NodeIndex::new(0)));
+    assert_eq!(ids.get(&1), Some(NodeIndex::new(4)));
+    assert_eq!(ids.get(&2), None);
 }

@@ -786,3 +786,59 @@ queries took 9.4% less time. The point query took 7.3% longer. Ordered point
 queries also had a higher median, with overlapping ranges. For frequent rebuilds,
 benchmark the actual input order before switching layouts. These results cover
 one synthetic graph family and do not establish typed ID or undirected timings.
+
+## Direct ID-offset CSR build
+
+The replay builder still resolved node IDs through slots on shuffled input.
+The next change adds `Forward::Offset` for a complete contiguous ID range. CSR
+samples the first 33 source IDs when there are at least 4,096 edges. If one is
+outside `0..=16`, it checks the full span and stops once the span exceeds half
+the edge count. A bounded span whose bitset records every ID uses direct offset
+mapping. Missing IDs fall back to the append-only builder, so no phantom nodes
+are created. Direct mapping avoids the forward slot table and uses arithmetic
+`id - base` for every replay lookup; internal node order is ascending business
+ID order. BIGINT and VARCHAR dictionaries that already encode `1..=n` can use
+the same path. The lookup arms are specialized so the ordinary append-only
+ordered path does not pay an extra per-edge enum dispatch.
+
+Reproduce the final paired sample with a release extension for `2829acd`
+(`d852de71...`) and the current build:
+
+```sh
+for rep in 0 1 2 3 4; do
+  for order in ordered shuffled; do
+    set -- "$OLD" "$NEW"
+    case "$rep" in 2|4) set -- "$NEW" "$OLD" ;; esac
+    for ext in "$@"; do
+      taskset -c 6 python3 benchmarks/csr_sql.py "$ext" csr "$order" 2500000 "$rep" || exit 1
+    done
+  done
+done > direct.jsonl
+python3 benchmarks/csr_replay_summary.py benchmarks/csr_direct_samples.jsonl \
+  d852de71a8b1a92270f668d026064410dedb3577c7e83f445542d0bdda6bc778 \
+  b8d5652f03cba6f2242f7be19625e776ad8bf5c137fd4259e8213cb776fde8cf
+```
+
+The archived run has 20 fresh processes on DuckDB 2.0.1, one thread, CPU 6,
+WSL2 on an i5-14600K. Four measured rounds alternate old/new after a warm-up
+round. The shared host had concurrent work, so absolute times are higher than
+earlier runs; paired ratios are the useful result. Memory is sampled RSS and
+cumulative VmHWM, in MiB; cache is deterministic estimated graph storage.
+
+| Order | CSR | Build | First | Total | Repeat | Point | Cache | Build peak | First peak |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ordered | old | 417.63 | 81.80 | 499.44 | 78.90 | 47.11 | 150.98 | 739.48 | 749.66 |
+| ordered | new | 422.52 | 86.26 | 508.78 | 80.16 | 49.01 | 150.98 | 739.52 | 749.70 |
+| shuffled | old | 3844.27 | 562.48 | 4406.75 | 586.45 | 648.48 | 149.51 | 972.79 | 992.37 |
+| shuffled | new | 1358.52 | 116.96 | 1475.48 | 109.57 | 78.67 | 133.51 | 974.21 | 994.04 |
+
+On shuffled 10M-edge input, direct mapping reduced median build time by 65%
+(2.83×), first query by 79% (4.81×), repeat query by 81% (5.35×), and point
+query by 88% (8.24×). Build plus first query fell 67% (2.99×). Estimated cache
+fell from 149.51 to 133.51 MiB because the forward slot table disappeared and
+the reverse ID vector no longer carries excess growth capacity. Process peak
+medians overlapped; the input table dominates VmHWM. Ordered
+medians were within run variation. The comparison combines the direct layout,
+sorted internal order, and specialized lookup; it does not isolate each
+contribution. Only this synthetic directed INTEGER graph was timed at scale;
+typed and undirected direct layouts are covered by correctness tests.

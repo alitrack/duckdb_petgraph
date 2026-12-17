@@ -30,6 +30,11 @@ impl Degrees {
             incoming: undirected.then(Vec::new),
         }
     }
+    // Counts may be filled directly when rows are already indexed by ID order.
+    #[allow(dead_code)] // the standalone probe includes this module without the cache
+    pub(super) fn from_counts(out: Vec<u32>, incoming: Option<Vec<u32>>) -> Self {
+        Self { out, incoming }
+    }
     pub(super) fn count(&mut self, u: u32, v: u32) -> Result<(), &'static str> {
         fn inc(row: &mut Vec<u32>, i: usize) -> Result<(), &'static str> {
             if i >= row.len() {

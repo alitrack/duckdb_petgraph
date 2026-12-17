@@ -633,14 +633,13 @@ unsafe fn query<const TEXT: bool, const OP: u8>(
                 if OP != DIST {
                     return Err(super::super::CSR_UNSUPPORTED.into());
                 }
+                let source = id_to_ni
+                    .get(&source_id()?)
+                    .ok_or_else(|| "node not in graph".to_string())?;
                 scores.extend(
-                    super::super::distance::rows(
-                        graph.as_ref(),
-                        id_to_ni[&source_id()?],
-                        ni_to_id,
-                    )?
-                    .into_iter()
-                    .map(|(i, x)| (node(i), x)),
+                    super::super::distance::rows(graph.as_ref(), source, ni_to_id)?
+                        .into_iter()
+                        .map(|(i, x)| (node(i), x)),
                 );
             }
             CachedGraph::Directed {

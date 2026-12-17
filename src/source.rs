@@ -28,7 +28,7 @@ impl Task {
         if g.node_count() == 0 {
             return Ok(Vec::new());
         }
-        let start = *ids
+        let start = ids
             .get(&source)
             .ok_or_else(|| format!("node '{source}' not in graph"))?;
         match self {
@@ -87,7 +87,7 @@ pub(super) fn table(
                     None
                 };
             let data = if let Some((g, ids, rev)) = undirected {
-                let start = *ids
+                let start = ids
                     .get(&source)
                     .ok_or_else(|| ExtensionError::new(format!("node '{source}' not in graph")))?;
                 predict(&g, &rev, start, task)

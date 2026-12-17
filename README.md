@@ -199,11 +199,15 @@ BIGINT and VARCHAR graphs keep their original ID dictionaries.
 CSR counts degrees while assigning IDs and replays edges into final adjacency
 arrays. INTEGER uses the DuckDB list directly. BIGINT and VARCHAR reuse their
 encoded edge list. No second indexed edge list is allocated. The cursor arrays
-scale with node count. For at least 4,096 edges with first source outside
-`0..=16`, CSR first checks the ID span. It stops probing once the span exceeds
-half the edge count. A narrower or equal span allows preallocated slots.
-After counting, CSR discards excessively sparse slots and can convert a gapless
-hash index to slots without renumbering. See the [paired runs](benchmarks/README.md#csr-build-memory).
+scale with node count. For at least 4,096 edges, CSR samples the first 33 source
+IDs. If one is outside `0..=16`, it checks the full ID span and stops probing
+once the span exceeds half the edge count. A bounded span whose every ID occurs
+uses direct offset mapping: `Forward::Offset` stores only a base and length, and
+internal node order follows ascending business ID order. Missing IDs fall back
+to the append-only builder. Otherwise a bounded span allows preallocated slots;
+after counting, excessively sparse slots are discarded and a gapless hash index
+can convert to slots without renumbering. See the
+[direct offset runs](benchmarks/README.md#direct-id-offset-csr-build).
 
 See the [index and CSR experiments](benchmarks/README.md#node-index-and-csr-experiments)
 for measurements on one and ten million edges. The production graph retains

@@ -167,7 +167,7 @@ pub(super) fn neighbors(
     id_to_ni: &Forward,
     node: i32,
 ) -> Result<Vec<(i32, f64)>, ExtensionError> {
-    let ni = *id_to_ni
+    let ni = id_to_ni
         .get(&node)
         .ok_or_else(|| ExtensionError::new(format!("node '{node}' not in graph")))?;
     let mut data: Vec<(i32, f64)> = g

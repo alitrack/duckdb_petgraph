@@ -13,7 +13,6 @@ pub(super) fn shortest(
 ) -> Result<(String, f64), String> {
     let node = |id| {
         ids.get(&id)
-            .copied()
             .ok_or_else(|| format!("node '{id}' not in graph"))
     };
     let (start, end) = (node(from)?, node(to)?);

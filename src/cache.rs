@@ -10,6 +10,80 @@ fn graph_bytes(capacity: (usize, usize)) -> usize {
         + capacity.1 * size_of::<petgraph::graph::Edge<f64>>()
 }
 
+struct DirectCsr {
+    graph: packed::Packed,
+    ids: Forward,
+    rev: Reverse,
+    nodes: usize,
+}
+
+// Sort a complete ID range directly into row offsets. Missing IDs fall back
+// to the append-only builder, so this never creates phantom nodes.
+fn direct_csr<E>(edges: E, low: i32, high: i32, directed: bool) -> Result<Option<DirectCsr>, String>
+where
+    E: ExactSizeIterator<Item = Result<(i32, i32, f64), String>> + Clone,
+{
+    let width =
+        usize::try_from(i64::from(high) - i64::from(low) + 1).map_err(|_| "ID range too large")?;
+    if width == 0 || width > u32::MAX as usize {
+        return Ok(None);
+    }
+    let mut seen = vec![0u64; width.div_ceil(64)];
+    let mut out = vec![0u32; width];
+    let mut incoming = (!directed).then(|| vec![0u32; width]);
+    let mut unique = 0usize;
+    for edge in edges.clone() {
+        let (a, b, w) = edge?;
+        if !w.is_finite() || w < 0. {
+            return Err(PATH_WEIGHT_ERROR.into());
+        }
+        let u = usize::try_from(i64::from(a) - i64::from(low))
+            .map_err(|_| "ID outside probed range")?;
+        let v = usize::try_from(i64::from(b) - i64::from(low))
+            .map_err(|_| "ID outside probed range")?;
+        if u >= width || v >= width {
+            return Err("ID outside probed range".into());
+        }
+        for x in [u, v] {
+            let word = &mut seen[x >> 6];
+            let bit = 1u64 << (x & 63);
+            if *word & bit == 0 {
+                *word |= bit;
+                unique += 1;
+            }
+        }
+        out[u] = out[u].checked_add(1).ok_or("degree overflow")?;
+        if let Some(inc) = &mut incoming {
+            if u != v {
+                inc[v] = inc[v].checked_add(1).ok_or("degree overflow")?;
+            }
+        }
+    }
+    if unique != width {
+        return Ok(None);
+    }
+    let graph = packed::Degrees::from_counts(out, incoming).finish(
+        width,
+        edges.map(|edge| {
+            let (a, b, w) = edge?;
+            let u = u32::try_from(i64::from(a) - i64::from(low))
+                .map_err(|_| "ID outside probed range")?;
+            let v = u32::try_from(i64::from(b) - i64::from(low))
+                .map_err(|_| "ID outside probed range")?;
+            Ok((u, v, w))
+        }),
+    )?;
+    Ok(Some(DirectCsr {
+        graph,
+        ids: Forward::Offset {
+            base: low,
+            len: width as u32,
+        },
+        rev: Reverse((low..=high).collect()),
+        nodes: width,
+    }))
+}
+
 pub(super) fn publish_csr(
     name: &str,
     edges: impl ExactSizeIterator<Item = Result<(i32, i32, f64), String>> + Clone,
@@ -21,8 +95,20 @@ pub(super) fn publish_csr(
     let ec = edges.len();
     // A large first source outside the usual zero-based prefix often
     // triggers an immediate sparse fallback. Probe the span before hashing.
-    if ec >= 4096 && matches!(edges.clone().next(),Some(Ok((a,_,_))) if !(0..=16).contains(&a)) {
+    let mut span = None;
+    let mut probe = false;
+    if ec >= 4096 {
+        for edge in edges.clone().take(33) {
+            let (a, _, _) = edge?;
+            if !(0..=16).contains(&a) {
+                probe = true;
+                break;
+            }
+        }
+    }
+    if probe {
         let (mut low, mut high) = (i32::MAX, i32::MIN);
+        let mut bounded = true;
         for edge in edges.clone() {
             let (a, b, w) = edge?;
             if !w.is_finite() || w < 0. {
@@ -31,8 +117,26 @@ pub(super) fn publish_csr(
             low = low.min(a).min(b);
             high = high.max(a).max(b);
             if i64::from(high) - i64::from(low) + 1 > (ec / 2) as i64 {
+                bounded = false;
                 break;
             }
+        }
+        if bounded {
+            span = Some((low, high));
+        }
+    }
+    if let Some((low, high)) = span {
+        if let Some(parts) = direct_csr(edges.clone(), low, high, directed)? {
+            let snapshot = CachedGraph::Csr {
+                graph: Arc::new(parts.graph),
+                id_to_ni: Arc::new(parts.ids),
+                ni_to_id: Arc::new(parts.rev),
+                edge_count: ec,
+                directed,
+            };
+            publish_snapshot(name, snapshot, dictionary, parts.nodes, ec)
+                .map_err(|e| e.to_string())?;
+            return Ok(());
         }
         ids = Forward::bounded(low, high, ec).unwrap_or_default();
     }
@@ -48,18 +152,58 @@ pub(super) fn publish_csr(
     }
     let nc = rev.0.len();
     ids.compact(&rev);
-    let lookup = |key| {
-        ids.get(&key)
-            .map(|n| n.index() as u32)
-            .ok_or("unknown CSR node")
+    let g = match &ids {
+        Forward::Dense { base, slots } => {
+            let base = *base;
+            let lookup = |key: i32| -> Result<u32, String> {
+                let offset = usize::try_from(i64::from(key) - i64::from(base))
+                    .map_err(|_| "unknown CSR node".to_string())?;
+                slots
+                    .get(offset)
+                    .filter(|&&n| n != NodeIndex::end())
+                    .map(|n| n.index() as u32)
+                    .ok_or_else(|| "unknown CSR node".to_string())
+            };
+            degrees.finish(
+                nc,
+                edges.clone().map(|edge| {
+                    let (a, b, w) = edge?;
+                    Ok((lookup(a)?, lookup(b)?, w))
+                }),
+            )?
+        }
+        Forward::Sparse(map) => {
+            let lookup = |key: i32| -> Result<u32, String> {
+                map.get(&key)
+                    .map(|n| n.index() as u32)
+                    .ok_or_else(|| "unknown CSR node".to_string())
+            };
+            degrees.finish(
+                nc,
+                edges.clone().map(|edge| {
+                    let (a, b, w) = edge?;
+                    Ok((lookup(a)?, lookup(b)?, w))
+                }),
+            )?
+        }
+        Forward::Offset { base, len } => {
+            let (base, len) = (*base, *len);
+            let lookup = |key: i32| -> Result<u32, String> {
+                let offset = i64::from(key) - i64::from(base);
+                (0..i64::from(len))
+                    .contains(&offset)
+                    .then_some(offset as u32)
+                    .ok_or_else(|| "unknown CSR node".to_string())
+            };
+            degrees.finish(
+                nc,
+                edges.clone().map(|edge| {
+                    let (a, b, w) = edge?;
+                    Ok((lookup(a)?, lookup(b)?, w))
+                }),
+            )?
+        }
     };
-    let g = degrees.finish(
-        nc,
-        edges.map(|edge| {
-            let (a, b, w) = edge?;
-            Ok((lookup(a)?, lookup(b)?, w))
-        }),
-    )?;
     let snapshot = CachedGraph::Csr {
         graph: Arc::new(g),
         id_to_ni: Arc::new(ids),
@@ -334,5 +478,48 @@ unsafe extern "C" fn change<const LIMIT: bool>(
     if let Err(msg) = result.unwrap_or_else(|_| Err("cache operation failed".into())) {
         let err = std::ffi::CString::new(msg).unwrap_or_default();
         duckdb_scalar_function_set_error(info, err.as_ptr());
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    type EdgeResult = Result<(i32, i32, f64), String>;
+    fn complete(base: i32, n: i32) -> Vec<EdgeResult> {
+        (0..n)
+            .flat_map(|u| {
+                [
+                    (base + u, base + (u + 1) % n, 1.),
+                    (base + u, base + (u + 7) % n, 2.),
+                ]
+            })
+            .map(Ok)
+            .collect()
+    }
+    #[test]
+    fn direct_build_needs_every_id_and_maps_by_offset() {
+        let edges = complete(-3, 100);
+        let parts = direct_csr(edges.iter().cloned(), -3, 96, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parts.nodes, 100);
+        assert!(matches!(parts.ids, Forward::Offset { base: -3, len: 100 }));
+        assert_eq!(parts.rev.0[42], 39);
+        assert_eq!(parts.ids.get(&-3), Some(NodeIndex::new(0)));
+        assert_eq!(parts.ids.get(&96), Some(NodeIndex::new(99)));
+        assert_eq!(parts.ids.get(&97), None);
+        let mut hole = edges;
+        hole.retain(|e| e.as_ref().is_ok_and(|(a, b, _)| *a != 50 && *b != 50));
+        assert!(direct_csr(hole.iter().cloned(), -3, 96, true)
+            .unwrap()
+            .is_none());
+    }
+    #[test]
+    fn direct_build_rejects_invalid_weights_and_range() {
+        let mut edges = complete(0, 10);
+        edges[0] = Ok((0, 1, -1.));
+        let error = direct_csr(edges.iter().cloned(), 0, 9, true).err().unwrap();
+        assert_eq!(error, PATH_WEIGHT_ERROR);
+        let edges = complete(0, 10);
+        assert!(direct_csr(edges.iter().cloned(), 1, 10, true).is_err());
     }
 }

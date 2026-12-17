@@ -104,7 +104,6 @@ pub(super) fn pair(bind: &BindInfo) -> Result<(String, i32, i32), ExtensionError
 }
 fn node(ids: &Forward, id: i32) -> Result<NodeIndex, ExtensionError> {
     ids.get(&id)
-        .copied()
         .ok_or_else(|| ExtensionError::new(format!("node '{id}' not in graph")))
 }
 impl CachedGraph {

@@ -183,3 +183,107 @@ assert fetch("from petgraph_dijkstra('@span',0)") == [
 ]
 fetch("from petgraph_drop_graph('span')")
 print("bounded and sparse span replay passed")
+# A complete shuffled contiguous range uses the offset layout, not slots.
+n = 5000
+edges = (
+    "select list(struct_pack(src:={b}+(i//2)::int,"
+    "dst:={b}+(case when i%2=0 then (i//2+1)%{n} else i//2 end)::int,"
+    "weight:=case when i%2=0 then 1. else 0. end) {order}) "
+    "from range({m})t(i)"
+)
+fetch(
+    "select petgraph_cache_csr(("
+    + edges.format(b=0, n=n, m=2 * n, order="")
+    + "),'ordered_ids',1)"
+)
+ordered_size = fetch(
+    "select estimated_bytes from petgraph_cache_stats() where name='ordered_ids'"
+)[0][0]
+fetch("from petgraph_drop_graph('ordered_ids')")
+fetch(
+    "select petgraph_cache_csr(("
+    + edges.format(b=10000, n=n, m=2 * n, order="order by hash(i),i")
+    + "),'direct_ids',1)"
+)
+direct_size = fetch(
+    "select estimated_bytes from petgraph_cache_stats() where name='direct_ids'"
+)[0][0]
+assert direct_size < ordered_size, (direct_size, ordered_size)
+assert fetch("from petgraph_dijkstra('@direct_ids',10000)") == [
+    (10000 + i, float(i)) for i in range(n)
+]
+fetch("from petgraph_drop_graph('direct_ids')")
+print("offset layout for complete shuffled IDs passed", direct_size, ordered_size)
+
+
+# Typed IDs use the same offset layout when their dictionary covers a range.
+def typed_edges(kind, base):
+    if kind == "bigint":
+        src = f"({base}::bigint+(i//2))"
+        dst = f"({base}::bigint+(case when i%2=0 then (i//2+1)%{n} else i//2 end))"
+        return (
+            f"select list(struct_pack(src:={src},dst:={dst},"
+            "weight:=case when i%2=0 then 1. else 0. end) order by hash(i),i) "
+            f"from range({2 * n})t(i)"
+        )
+    return (
+        "select list(struct_pack("
+        "src:='id_'||lpad((i//2)::varchar,5,'0'),"
+        "dst:='id_'||lpad((case when i%2=0 then (i//2+1)%{n} else i//2 end)::varchar,5,'0'),"
+        "weight:=case when i%2=0 then 1. else 0. end) order by hash(i),i) "
+        f"from range({2 * n})t(i)"
+    ).format(n=n)
+
+
+fetch(
+    f"select petgraph_cache_csr_bigint(({typed_edges('bigint', 2**53 + 1)}),'direct_big',1)"
+)
+big = 2**53 + 1
+assert fetch(
+    "select nodes,edges,directed,id_type from petgraph_cache_stats() where name='direct_big'"
+) == [(n, 2 * n, 1, "BIGINT")]
+assert fetch(
+    "select unnest(petgraph_dijkstra_bigint('@direct_big',?),recursive:=true)", big
+) == [(big + i, float(i)) for i in range(n)]
+
+assert fetch("select petgraph_distance_bigint('@direct_big',?,?)", big, big + 123) == [
+    (123.0,)
+]
+fetch("from petgraph_drop_graph('direct_big')")
+fetch(
+    f"select petgraph_cache_csr_varchar(({typed_edges('varchar', 0)}),'direct_varchar',1)"
+)
+assert fetch(
+    "select nodes,edges,directed,id_type from petgraph_cache_stats() where name='direct_varchar'"
+) == [(n, 2 * n, 1, "VARCHAR")]
+assert fetch(
+    "select unnest(petgraph_dijkstra_varchar('@direct_varchar','id_00000'),recursive:=true)"
+) == [(f"id_{i:05d}", float(i)) for i in range(n)]
+assert fetch(
+    "select petgraph_distance_varchar('@direct_varchar','id_00000','id_00123')"
+) == [(123.0,)]
+fetch("from petgraph_drop_graph('direct_varchar')")
+
+fetch(
+    f"""select petgraph_cache_csr((
+    select list(struct_pack(src:=10000+(i//2)::int,
+    dst:=10000+(case when i%2=0 and i//2+1<{n} then i//2+1 else i//2 end)::int,
+    weight:=case when i%2=0 and i//2+1<{n} then 1. else 0. end)
+    order by hash(i),i) from range({2 * n})t(i)),'direct_undirected',0)"""
+)
+assert fetch("from petgraph_dijkstra('@direct_undirected',10000)") == [
+    (10000 + i, float(i)) for i in range(n)
+]
+fetch("from petgraph_drop_graph('direct_undirected')")
+
+print("typed and undirected direct layouts passed")
+# Sampling only source IDs is an optimization heuristic; a huge destination
+# still falls back to the sparse forward map without large allocation.
+assert fetch(
+    "select petgraph_cache_csr(list(struct_pack(src:=0,dst:=2000000000,weight:=1.)),'huge_dst',1) from range(4096)t(i)"
+) == [(4096,)]
+assert fetch("from petgraph_dijkstra('@huge_dst',0)") == [
+    (0, 0.0),
+    (2000000000, 1.0),
+]
+fetch("from petgraph_drop_graph('huge_dst')")

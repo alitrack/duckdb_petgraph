@@ -88,7 +88,6 @@ fn indexes(bind: &BindInfo, col: u64, ids: &Forward) -> Result<Vec<NodeIndex>, E
                 .map_err(|_| ExtensionError::new(format!("NULL node at index {i}")))?
                 .as_i32();
             ids.get(&id)
-                .copied()
                 .ok_or_else(|| ExtensionError::new(format!("node '{id}' not in graph")))
         })
         .collect()
@@ -357,7 +356,7 @@ pub(super) fn radius() -> Result<TableFunctionBuilder, ExtensionError> {
             let g = input(bind)?;
             let source = distance::arg(bind, 1)?.as_i32();
             let limit = distance::arg(bind, 2)?.as_f64();
-            let start = *g
+            let start = g
                 .route_ids()?
                 .get(&source)
                 .ok_or_else(|| ExtensionError::new("node not in graph"))?;
